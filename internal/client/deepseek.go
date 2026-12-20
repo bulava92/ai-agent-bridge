@@ -114,7 +114,7 @@ func DeepSeekWorker() error {
 			time.Sleep(2 * time.Second)
 		default:
 			m := r.Message
-			if err := startDeepseek(m.To, m.StartTitle, protocol.MessageBody(m.Label, m.Text), m.ID); err != nil {
+			if err := startDeepseek(m.To, m.StartTitle, protocol.MessageBody(m.Label, m.Text), m.ID, m.Model); err != nil {
 				log.Printf("deepseek %s: %v", m.ID, err)
 				deepseekReceipt(m.ID, false)
 			}
@@ -159,11 +159,17 @@ func deepseekReceived(path string, offset int64, text string) bool {
 	}
 }
 
-func startDeepseek(id, title, text, delivery string) error {
+func startDeepseek(id, title, text, delivery, model string) error {
 	var path string
 	var offset int64
 	cwd := os.Getenv("MANDARIN_WORKSPACE")
 	args := []string{"-p", "--output-format", "json"}
+	if model != "" {
+		if !protocol.ModelID.MatchString(model) {
+			return errors.New("invalid DeepSeek model")
+		}
+		args = append(args, "--model", model)
+	}
 	if title != "" {
 		args = append(args, "--session-id", id, "--name", title)
 	} else {
@@ -188,6 +194,7 @@ func startDeepseek(id, title, text, delivery string) error {
 	for _, op := range strings.Fields("inbox list health origin register send reply status read search result chat-status create preflight grants grant claim check finish archive restore share revoke cancel") {
 		args = append(args, "Bash(/usr/local/bin/mandarin "+op+":*)")
 	}
+	args = append(args, "Bash(/usr/local/bin/mandarin room history:*)", "Bash(/usr/local/bin/mandarin room send:*)")
 	ctx, cancel := context.WithTimeout(context.Background(), deepseekRunLimit)
 	cmd := exec.CommandContext(ctx, os.Getenv("MANDARIN_DEEPSEEK_BIN"), args...)
 	cmd.Dir = cwd
@@ -241,7 +248,7 @@ func deepseekView(q protocol.Request) protocol.View {
 		if q.Action == "prepare-review" {
 			return protocol.View{ID: id}
 		}
-		if err := startDeepseek(id, q.Title, q.Text, ""); err != nil {
+		if err := startDeepseek(id, q.Title, q.Text, "", q.Model); err != nil {
 			return protocol.View{Error: err.Error()}
 		}
 		return protocol.View{ID: id, Title: q.Title, State: "active"}

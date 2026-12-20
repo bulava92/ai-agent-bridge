@@ -28,6 +28,7 @@ func TestCreateReview(t *testing.T) {
 			t.Fatal("edit allowed")
 		}
 		q.Rights = "review"
+		q.Model = "review-model"
 		proof := protocol.View{ID: ownerID, Instruction: "turn", At: now, Question: "Разрешаешь ревью?"}
 		run := func(response protocol.View) (protocol.Response, error) {
 			t.Helper()
@@ -55,6 +56,9 @@ func TestCreateReview(t *testing.T) {
 					t.Fatal("early disclosure")
 				}
 				if step.action == "prepare-review" {
+					if job.Model != q.Model {
+						t.Fatal("model lost")
+					}
 					var count int
 					if err := db.QueryRow("SELECT count(*) FROM issued WHERE instruction=? AND grant_id IS NULL", proof.Instruction).Scan(&count); err != nil || count != 1 {
 						t.Fatal("reservation", count, err)
@@ -88,6 +92,9 @@ func TestCreateReview(t *testing.T) {
 		}
 		take, err := handle(db, peer, protocol.Request{Action: "take", Project: peer}, now+1)
 		m := take.Message
+		if r.View.Model != q.Model || (peer == protocol.DeepSeek && m.Model != q.Model) {
+			t.Fatal("model binding")
+		}
 		if err != nil || m.ID != id || m.To != child || m.From != ownerID || (m.StartTitle == q.Title) != (peer != protocol.Antigravity) {
 			t.Fatal("delivery", err, m.ID, m.StartTitle)
 		}

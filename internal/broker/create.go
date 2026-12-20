@@ -10,11 +10,19 @@ import (
 	"mandarin/internal/protocol"
 )
 
+const modelSchema = `CREATE TABLE IF NOT EXISTS chat_models(chat_id TEXT PRIMARY KEY REFERENCES chats(id), model TEXT NOT NULL);`
+
 // Only the ordinary create path sends the prompt before the new UUID is known.
 func (p *pending) create(db *sql.DB, agent, remote string, q protocol.Request, proof *protocol.View) (protocol.Response, error) {
 	var r protocol.Response
 	if strings.TrimSpace(q.Title) == "" || utf8.RuneCountInString(q.Title) > 100 || strings.ContainsAny(q.Title, "\r\n\x00\x1b") || strings.TrimSpace(q.Text) == "" || utf8.RuneCountInString(q.Text) > 4000 || strings.ContainsAny(q.Text, "\x00\x1b") {
 		return r, errors.New("expected title (1–100) and prompt (1–4000)")
+	}
+	if remote == protocol.Antigravity && q.Model == "" {
+		q.Model = protocol.Setting("MANDARIN_AGY_DEFAULT_MODEL", "")
+	}
+	if q.Model != "" && !protocol.ModelID.MatchString(q.Model) {
+		return r, errors.New("invalid model ID")
 	}
 	project := q.Project
 	// Reserve before dispatch, including on ambiguous delivery. A child can't
@@ -49,7 +57,7 @@ func (p *pending) create(db *sql.DB, agent, remote string, q protocol.Request, p
 	if e = reserve.Commit(); e != nil {
 		return r, e
 	}
-	start := protocol.Request{Action: "create", Project: project, Target: q.Target, Chat: q.Chat, Title: q.Title}
+	start := protocol.Request{Action: "create", Project: project, Target: q.Target, Chat: q.Chat, Title: q.Title, Model: q.Model}
 	if proof == nil {
 		var senderTitle string
 		if err := db.QueryRow("SELECT coalesce((SELECT title FROM titles WHERE id=?),'')", q.Chat).Scan(&senderTitle); err != nil {
@@ -120,6 +128,12 @@ func (p *pending) create(db *sql.DB, agent, remote string, q protocol.Request, p
 			return r, e
 		}
 	}
+	if remote == protocol.DeepSeek && q.Model != "" {
+		if _, e = tx.Exec("INSERT INTO chat_models VALUES(?,?)", v.ID, q.Model); e != nil {
+			return r, e
+		}
+	}
+	v.Model = q.Model
 	r.View = &v
 	return r, tx.Commit()
 }

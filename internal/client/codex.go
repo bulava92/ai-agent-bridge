@@ -158,6 +158,12 @@ func codexView(q protocol.Request) protocol.View {
 	var out struct{ Thread thread }
 	if q.Action == "create" || q.Action == "prepare-review" {
 		params := map[string]any{"cwd": os.Getenv("MANDARIN_WORKSPACE"), "ephemeral": false}
+		if q.Model != "" {
+			if !codexModelAvailable(ws, q.Model) {
+				return protocol.View{Error: "Codex model unavailable"}
+			}
+			params["model"] = q.Model
+		}
 		if rpc(ws, "thread/start", params, &out) != nil || !protocol.UUID.MatchString(out.Thread.ID) {
 			return protocol.View{Error: "thread/start failed"}
 		}

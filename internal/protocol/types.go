@@ -14,6 +14,11 @@ type ChatInfo struct {
 const TaskEdit = "task-edit"
 
 type Request struct {
+	Model       string   `json:",omitempty"`
+	Members     []string `json:",omitempty"`
+	To          string   `json:",omitempty"`
+	All         bool     `json:",omitempty"`
+	Parent      string   `json:",omitempty"`
 	Fingerprint string   `json:",omitempty"`
 	Paths       []string `json:",omitempty"`
 	Rights      string
@@ -41,6 +46,12 @@ type Chat struct {
 }
 
 type Message struct {
+	Model      string `json:"model,omitempty"`
+	RoomID     string `json:"room_id,omitempty"`
+	PostID     string `json:"post_id,omitempty"`
+	Seq        int    `json:"seq,omitempty"`
+	After      *int   `json:"after_seq,omitempty"`
+	Parent     string `json:"parent_post_id,omitempty"`
 	StartTitle string `json:"start_title,omitempty"`
 	Kind       string `json:"kind,omitempty"`
 	Ambiguous  bool   `json:"ambiguous,omitempty"`
@@ -54,6 +65,11 @@ type Message struct {
 }
 
 type Response struct {
+	Rooms         []Room       `json:",omitempty"`
+	Room          *Room        `json:",omitempty"`
+	Post          *Post        `json:",omitempty"`
+	History       *RoomHistory `json:",omitempty"`
+	RetryAfter    int64        `json:",omitempty"`
 	Watch         string
 	WatchGrant    string
 	WatchBoundary string `json:",omitempty"`
@@ -75,6 +91,7 @@ type Entry struct {
 }
 
 type View struct {
+	Model       string  `json:"model,omitempty"`
 	GrantID     string  `json:"grant_id,omitempty"`
 	Question    string  `json:"question,omitempty"`
 	Boundary    string  `json:"-"`

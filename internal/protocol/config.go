@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
+
+var ModelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$`)
 
 func Setting(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {
@@ -32,7 +35,7 @@ func LoadConfig() error {
 		}
 		key, value, ok := strings.Cut(line, "=")
 		switch key {
-		case "MANDARIN_GROUP", "MANDARIN_WORKSPACE", "MANDARIN_PROD_ROOT", "MANDARIN_DB", "MANDARIN_SOCKET",
+		case "MANDARIN_AGY_DEFAULT_MODEL", "MANDARIN_GROUP", "MANDARIN_WORKSPACE", "MANDARIN_PROD_ROOT", "MANDARIN_DB", "MANDARIN_SOCKET",
 			"MANDARIN_CODEX_USER", "MANDARIN_ANTIGRAVITY_USER", "MANDARIN_DEEPSEEK_USER",
 			"MANDARIN_CODEX_LABEL", "MANDARIN_ANTIGRAVITY_LABEL", "MANDARIN_DEEPSEEK_LABEL",
 			"MANDARIN_CODEX_BIN", "MANDARIN_AGY_BIN", "MANDARIN_DEEPSEEK_BIN",
@@ -66,6 +69,9 @@ func LoadConfig() error {
 		if path := os.Getenv(key); path != "" && (!filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/") {
 			return fmt.Errorf("invalid path for %s", key)
 		}
+	}
+	if m := os.Getenv("MANDARIN_AGY_DEFAULT_MODEL"); m != "" && !ModelID.MatchString(m) {
+		return fmt.Errorf("invalid Antigravity default model")
 	}
 	labels := map[string]bool{}
 	for _, agent := range []string{Codex, Antigravity, DeepSeek} {

@@ -155,7 +155,15 @@ func agyView(q protocol.Request) protocol.View {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 11*time.Second)
 		defer cancel()
-		data, err := exec.CommandContext(ctx, os.Getenv("MANDARIN_AGY_BIN"), "agentapi", "new-conversation", "--title="+q.Title, q.Text).Output()
+		bin := os.Getenv("MANDARIN_AGY_BIN")
+		args := []string{"agentapi", "new-conversation", "--title=" + q.Title}
+		if q.Model != "" {
+			if !agyModelAvailable(ctx, bin, q.Model) {
+				return protocol.View{Error: "Antigravity model unavailable or catalog inaccessible"}
+			}
+			args = append(args, "--model="+q.Model)
+		}
+		data, err := exec.CommandContext(ctx, bin, append(args, q.Text)...).Output()
 		var reply struct {
 			Response struct {
 				NewConversation struct{ ConversationID string }

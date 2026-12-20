@@ -38,7 +38,7 @@ func openDB(path string) (*sql.DB, error) {
  state TEXT NOT NULL DEFAULT 'queued', ready INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS delivery_labels(id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, label TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS pending ON messages(state,ready);
- CREATE INDEX IF NOT EXISTS recent ON messages(created);` + grantSchema + completionSchema + grantResultSchema)
+ CREATE INDEX IF NOT EXISTS recent ON messages(created);` + grantSchema + completionSchema + grantResultSchema + roomSchema + modelSchema)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -118,12 +118,12 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		// Retry only after the previous worker's lease expires. Never cross AGY projects.
 		m := &r.Message
 		var senderAgent, title string
-		err = tx.QueryRow(`SELECT m.id,sender,dest,body,parent,s.agent,coalesce(l.label,''),coalesce(t.title,''),coalesce(rs.title,'')
- FROM messages m LEFT JOIN review_starts rs ON rs.grant_id=m.id LEFT JOIN delivery_labels l ON l.id=m.id JOIN directory c ON c.id=m.dest AND c.archived=0
+		err = tx.QueryRow(`SELECT m.id,sender,m.dest,coalesce(rm.body,m.body),parent,s.agent,coalesce(l.label,''),coalesce(t.title,''),coalesce(rs.title,''),coalesce(cm.model,'')
+ FROM messages m LEFT JOIN room_mail rm ON rm.message_id=m.id LEFT JOIN chat_models cm ON cm.chat_id=m.dest LEFT JOIN review_starts rs ON rs.grant_id=m.id LEFT JOIN delivery_labels l ON l.id=m.id JOIN directory c ON c.id=m.dest AND c.archived=0
  JOIN chats s ON s.id=m.sender LEFT JOIN titles t ON t.id=s.id
-   WHERE c.agent=? AND c.project=? AND NOT EXISTS(SELECT 1 FROM grants g WHERE g.id=m.id AND (g.state<>'pending' OR g.expires<=?)) AND m.state IN ('queued','leased') AND ready<=? AND created>?
+   WHERE (rm.message_id IS NULL OR (rm.closed=0 AND rm.seen IS NOT NULL)) AND c.agent=? AND c.project=? AND NOT EXISTS(SELECT 1 FROM grants g WHERE g.id=m.id AND (g.state<>'pending' OR g.expires<=?)) AND m.state IN ('queued','leased') AND ready<=? AND created>?
    ORDER BY created,m.rowid LIMIT 1`, agent, q.Project, now, now, now-86400).Scan(
-			&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &senderAgent, &m.Label, &title, &m.StartTitle)
+			&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &senderAgent, &m.Label, &title, &m.StartTitle, &m.Model)
 		if errors.Is(err, sql.ErrNoRows) {
 			r.Watch, err = nextWatch(tx, agent, q.Project, now)
 			if err == nil && r.Watch == "" {
@@ -186,6 +186,8 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		return r, errors.New("register this chat first")
 	}
 	switch q.Action {
+	case "room-create", "room-list", "room-send", "room-history", "room-leave", "room-close":
+		return roomAction(tx, agent, q, now)
 	case "grants":
 		return listGrants(tx, q.Chat, now)
 	case "grant", "claim", "cancel", "check", "finish":
@@ -210,19 +212,20 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		return r, err
 	case "inbox":
 		// Count indistinguishable deliveries before limiting the displayed page.
-		rows, e := tx.Query(`SELECT m.id,sender,dest,body,parent,m.state,coalesce(l.label,''),
- CASE WHEN g.id IS NOT NULL THEN 'grant' WHEN gr.notice IS NOT NULL THEN 'grant-completion' WHEN w.notice IS NOT NULL THEN 'completion' ELSE 'message' END,
- count(*) FILTER(WHERE m.state IN ('delivered','leased')) OVER (PARTITION BY l.label,body)>1
- FROM messages m LEFT JOIN delivery_labels l ON l.id=m.id
+		rows, e := tx.Query(`SELECT m.id,sender,m.dest,coalesce(rm.body,m.body),parent,m.state,coalesce(l.label,''),
+ coalesce(rm.room_id,''),coalesce(rm.post_id,''),coalesce(rm.seq,0),rm.seen,coalesce(rm.parent_id,''),
+ CASE WHEN rm.post_id IS NOT NULL THEN 'room' WHEN g.id IS NOT NULL THEN 'grant' WHEN gr.notice IS NOT NULL THEN 'grant-completion' WHEN w.notice IS NOT NULL THEN 'completion' ELSE 'message' END,
+ count(*) FILTER(WHERE m.state IN ('delivered','leased')) OVER (PARTITION BY l.label,coalesce(rm.body,m.body))>1
+ FROM messages m LEFT JOIN room_mail rm ON rm.message_id=m.id LEFT JOIN delivery_labels l ON l.id=m.id
  LEFT JOIN grants g ON g.id=m.id LEFT JOIN completions w ON w.notice=m.id LEFT JOIN grant_results gr ON gr.notice=m.id
- WHERE dest=? ORDER BY m.rowid DESC LIMIT 30`, q.Chat)
+ WHERE m.dest=? AND (rm.message_id IS NULL OR (rm.seen IS NOT NULL AND m.state IN ('leased','delivered'))) ORDER BY m.rowid DESC LIMIT 30`, q.Chat)
 		if e != nil {
 			return r, e
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var m protocol.Message
-			if e = rows.Scan(&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &m.Status, &m.Label, &m.Kind, &m.Ambiguous); e != nil {
+			if e = rows.Scan(&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &m.Status, &m.Label, &m.RoomID, &m.PostID, &m.Seq, &m.After, &m.Parent, &m.Kind, &m.Ambiguous); e != nil {
 				return r, e
 			}
 			r.Inbox = append(r.Inbox, m)
@@ -239,7 +242,7 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		hops := 1
 		if q.Action == "reply" {
 			m.Reply = q.Target
-			if e := tx.QueryRow("SELECT sender,hops+1 FROM messages WHERE id=? AND dest=? AND state IN ('leased','delivered')", q.Target, q.Chat).Scan(&m.To, &hops); e != nil {
+			if e := tx.QueryRow("SELECT sender,hops+1 FROM messages WHERE id=? AND dest=? AND id NOT IN (SELECT message_id FROM room_deliveries) AND state IN ('leased','delivered')", q.Target, q.Chat).Scan(&m.To, &hops); e != nil {
 				return r, errors.New("unknown incoming message")
 			}
 		}
@@ -249,7 +252,7 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		}
 		// Suppress repeated sends even when a client retried after losing its response.
 		if q.Action != "delegate" {
-			err = tx.QueryRow(`SELECT id,state FROM messages WHERE id NOT IN (SELECT id FROM grants) AND sender=? AND dest=? AND body=? AND parent=? AND created>? LIMIT 1`, m.From, m.To, m.Text, m.Reply, now-30).Scan(&m.ID, &m.Status)
+			err = tx.QueryRow(`SELECT id,state FROM messages WHERE id NOT IN (SELECT id FROM grants) AND id NOT IN (SELECT message_id FROM room_deliveries) AND sender=? AND dest=? AND body=? AND parent=? AND created>? LIMIT 1`, m.From, m.To, m.Text, m.Reply, now-30).Scan(&m.ID, &m.Status)
 			if err == nil {
 				r.Message = m
 				return r, nil
@@ -260,7 +263,7 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		}
 		var minute, pair int
 		err = tx.QueryRow(`SELECT count(*) FILTER(WHERE created>?),count(*) FILTER(WHERE (sender=? AND dest=?) OR (sender=? AND dest=?))
-   FROM messages WHERE created>?`, now-60, m.From, m.To, m.To, m.From, now-600).Scan(&minute, &pair)
+   FROM messages WHERE created>? AND id NOT IN (SELECT message_id FROM room_deliveries)`, now-60, m.From, m.To, m.To, m.From, now-600).Scan(&minute, &pair)
 		if err != nil {
 			return r, err
 		}
@@ -287,5 +290,12 @@ func expire(db *sql.DB, now time.Time) error {
 		return err
 	}
 	_, err := db.Exec("DELETE FROM messages WHERE created<=? AND id NOT IN (SELECT id FROM grants WHERE state='active' UNION SELECT grant_id FROM grant_results WHERE closed>?)", now.Unix()-7*86400, now.Unix()-7*86400)
+	if err != nil {
+		return err
+	}
+	if _, err = db.Exec("DELETE FROM room_posts WHERE created<=?", now.Unix()-7*86400); err != nil {
+		return err
+	}
+	_, err = db.Exec("DELETE FROM rooms WHERE closed=1 AND NOT EXISTS(SELECT 1 FROM room_posts WHERE room_id=rooms.id)")
 	return err
 }

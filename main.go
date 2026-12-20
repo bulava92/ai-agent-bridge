@@ -17,7 +17,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("mandarin health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create reference-UUID title prompt | create --review reference-UUID title scope task < approval | preflight UUID rights path task [files...] | delegate UUID rights path task < approval | grants | grant/cancel/finish ID | result ID | claim ID rights path task | check ID file...")
+		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create [--model MODEL] reference-UUID title prompt | create --review [--model MODEL] reference-UUID title scope task < approval | preflight UUID rights path task [files...] | delegate UUID rights path task < approval | grants | grant/cancel/finish ID | result ID | claim ID rights path task | check ID file...")
 	}
 	if err := protocol.LoadConfig(); err != nil {
 		return err
@@ -34,15 +34,20 @@ func run(args []string) error {
 			q.Project = p
 		}
 	}
-	if q.Action == "create" && len(args) > 1 && args[1] == "--review" {
-		if len(args) != 6 {
-			return errors.New("usage: mandarin create --review reference-UUID title scope task < approval")
+	if q.Action == "create" {
+		var err error
+		args, err = client.CreateArgs(args, &q)
+		if err != nil {
+			return err
 		}
-		q.Action, q.Title = "create-review", args[3]
-		args = []string{q.Action, args[2], "review", args[4], args[5]}
 	}
 	register := false
 	switch q.Action {
+	case "room":
+		if err := client.ParseRoom(&q, args[1:]); err != nil {
+			return err
+		}
+		register = true
 	case "preflight", "delegate", "create-review", "claim":
 		if len(args) < 5 || (len(args) > 5 && q.Action != "preflight") {
 			return errors.New("expected destination or ID, rights, absolute path and one task")
@@ -148,6 +153,9 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	if r.RetryAfter > 0 {
+		return fmt.Errorf(`{"error":"room limit reached","retry_after":%d}`, r.RetryAfter)
+	}
 	enc := json.NewEncoder(os.Stdout)
 	if r.Grant != nil {
 		return enc.Encode(r.Grant)
@@ -156,6 +164,17 @@ func run(args []string) error {
 		return enc.Encode(r.View)
 	}
 	switch q.Action {
+	case "room-create", "room-close", "room-leave":
+		return enc.Encode(r.Room)
+	case "room-send":
+		return enc.Encode(r.Post)
+	case "room-history":
+		return enc.Encode(r.History)
+	case "room-list":
+		if r.Rooms == nil {
+			r.Rooms = []protocol.Room{}
+		}
+		return enc.Encode(r.Rooms)
 	case "grants":
 		if r.Grants == nil {
 			r.Grants = []protocol.Grant{}
