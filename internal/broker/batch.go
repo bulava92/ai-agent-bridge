@@ -56,12 +56,19 @@ func batchPlan(q protocol.Request) (string, error) {
 	if len(q.Parts) < 2 || len(q.Parts) > 3 || !batchKey.MatchString(q.Key) || !protocol.UUID.MatchString(q.Target) || q.Rights != "" || q.Model != "" && !protocol.ModelID.MatchString(q.Model) {
 		return "", errors.New("expected a key, reference chat and two or three task-edit parts")
 	}
+	if q.Parent != "" && q.Approval != "" {
+		return "", errors.New("the active parent supplies the task, omit approval")
+	}
+	action := q.Action
+	if q.Parent != "" {
+		action = "preflight"
+	} // Inherited tasks carry no user input.
 	var roots []string
 	for _, part := range q.Parts {
 		if part.Title == "" || protocol.CleanTitle(part.Title) != part.Title || utf8.RuneCountInString(part.Title) > 100 {
 			return "", errors.New("invalid helper title")
 		}
-		if _, err := validateGrant(protocol.Request{Rights: protocol.TaskEdit, Scope: part.Scope, Text: part.Task, Approval: q.Approval}); err != nil {
+		if _, err := validateGrant(protocol.Request{Action: action, Rights: protocol.TaskEdit, Scope: part.Scope, Text: part.Task, Approval: q.Approval}); err != nil {
 			return "", err
 		}
 		roots = append(roots, part.Scope)
@@ -131,11 +138,15 @@ func reserveBatch(db *sql.DB, q protocol.Request, plan string, proof protocol.Vi
 		return "", err
 	}
 	now := time.Now().Unix()
-	if !validProof(q, proof, now) || !protocol.ConfirmsSplit(q.Approval, len(q.Parts)) {
-		return "", protocol.ErrNoApproval
-	}
-	if err = reserveRight(tx, q.Chat, proof.Instruction, "edit", nil); err != nil {
-		return "", err
+	// For an inherited split the unique batches.parent is the one-shot
+	// reservation. No new user instruction or additional right is consumed.
+	if q.Parent == "" {
+		if !validProof(q, proof, now) || !protocol.AllowsSplit(q.Approval, len(q.Parts)) {
+			return "", protocol.ErrNoApproval
+		}
+		if err = reserveRight(tx, q.Chat, proof.Instruction, "edit", nil); err != nil {
+			return "", err
+		}
 	}
 	var allowed bool
 	if err = tx.QueryRow(`SELECT count(*)+?<=5 AND count(*) FILTER(WHERE sender=? AND created>?)=0 FROM creations WHERE created>?`, len(q.Parts), q.Chat, now-30, now-600).Scan(&allowed); err != nil {
@@ -192,18 +203,24 @@ func (p *pending) createBatch(db *sql.DB, agent string, q protocol.Request) (r p
 	if err = p.checkModel(remote, &q); err != nil {
 		return r, err
 	}
-	proof, err := p.ask(agent, protocol.Request{Action: "verify", Project: source, Chat: q.Chat, Target: q.Chat, Rights: protocol.TaskEdit, Split: len(q.Parts), Approval: q.Approval})
-	if err != nil {
-		return r, err
-	}
-	if proof.Question != "" {
-		q.Approval = "Вопрос агента: " + proof.Question + "\nОтвет пользователя: " + q.Approval
+	var proof protocol.View
+	if q.Parent == "" {
+		proof, err = p.ask(agent, protocol.Request{Action: "verify", Project: source, Chat: q.Chat, Target: q.Chat, Rights: protocol.TaskEdit, Split: len(q.Parts), Approval: q.Approval})
+		if err != nil {
+			return r, err
+		}
+		if proof.Question != "" {
+			q.Approval = "Вопрос агента: " + proof.Question + "\nОтвет пользователя: " + q.Approval
+		}
 	}
 	id, err := reserveBatch(db, q, plan, proof)
 	if err != nil {
 		return r, err
 	}
 	if id != "" {
+		if q.Parent != "" {
+			proof.At = time.Now().Unix() // Start the acceptance window for the whole batch.
+		}
 		for i, part := range q.Parts {
 			q.Scope, q.Text, q.Title = part.Scope, part.Task, part.Title
 			if err = p.startHelper(db, agent, remote, q, proof, id, i+1); err != nil {
@@ -269,6 +286,15 @@ func bindHelper(db *sql.DB, agent, remote string, q protocol.Request, proof prot
 	}
 	if err = batchParent(tx, q); err != nil {
 		return err
+	}
+	if q.Parent != "" {
+		// Use the immutable assignment, never a forwarded or expired user
+		// approval. Bind it in the same transaction that rechecks the parent.
+		var task string
+		if err = tx.QueryRow("SELECT task FROM grants WHERE id=?", q.Parent).Scan(&task); err != nil {
+			return err
+		}
+		q.Approval = "Часть активного task-edit " + q.Parent + ". Исходная задача: " + task
 	}
 	v, err = bindChat(tx, agent, remote, q, &proof, creation, last, v)
 	if err != nil {

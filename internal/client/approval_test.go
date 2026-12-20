@@ -222,3 +222,27 @@ func TestReviewReply(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func TestCodexItemTime(t *testing.T) {
+	var th thread
+	if err := json.Unmarshal([]byte(`{"turns":[{"id":"long","startedAt":100,"items":[{"type":"userMessage","startedAtMs":2619987,"content":[{"type":"text","text":"Fix A and B"}]}]}]}`), &th); err != nil {
+		t.Fatal(err)
+	}
+	th.ID = ownerID
+	q := protocol.Request{Chat: ownerID, Rights: protocol.TaskEdit, Approval: "Fix A and B"}
+	if v := th.verify(q); v.At != 2619 || v.Instruction != "long" {
+		t.Fatal(v)
+	}
+	raw, _ := json.Marshal([]map[string]string{{"questionItemId": "item", "question": "Run checks?", "answer": "Yes"}})
+	item := &th.Turns[0].Items[0]
+	item.Content, _ = json.Marshal([]map[string]string{{"type": "text", "text": "<send_user_message_question_reply>" + string(raw) + "</send_user_message_question_reply>"}})
+	q.Rights = "test"
+	q.Approval = "Run checks?\nYes"
+	if v := th.verify(q); v.At != 2619 || v.Instruction != "long/question/item" {
+		t.Fatal(v)
+	}
+	item.StartedAtMs = 0
+	if v := th.verify(q); v.At != 100 {
+		t.Fatal(v)
+	}
+}

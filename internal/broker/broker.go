@@ -193,6 +193,15 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 	case "room-create", "room-list", "room-send", "room-history", "room-leave", "room-close":
 		return roomAction(tx, agent, q, now)
 	case "batch":
+		if q.Parent != "" {
+			// The original sender can inspect only the batch of its own grant.
+			var owner, key string
+			if err := tx.QueryRow(`SELECT b.owner,b.request_key FROM batches b JOIN messages m ON m.id=b.parent
+ WHERE b.parent=? AND m.sender=? AND b.owner=m.dest`, q.Parent, q.Chat).Scan(&owner, &key); err != nil {
+				return r, errors.New("no batch for this parent and sender")
+			}
+			return batchStatus(tx, owner, key)
+		}
 		return batchStatus(tx, q.Chat, q.Key)
 	case "grants":
 		return listGrants(tx, q.Chat, now)

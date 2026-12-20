@@ -103,6 +103,7 @@ type thread struct {
 		Status    string
 		Items     []struct {
 			Type, Phase, Text string
+			StartedAtMs       int64
 			Content           json.RawMessage
 		}
 	}
@@ -277,6 +278,13 @@ func (t thread) verify(q protocol.Request) protocol.View {
 		if len(parts) != 1 || parts[0].Type != "text" {
 			break
 		}
+		// A reply may steer a turn that started hours earlier. Use the
+		// app-server timestamp of the exact user item we verify. Older
+		// records with no item time keep their conservative turn bound.
+		at := turn.StartedAt
+		if item.StartedAtMs > 0 {
+			at = item.StartedAtMs / 1000
+		}
 		body := strings.TrimSpace(parts[0].Text)
 		if strings.HasPrefix(body, "<send_user_message_question_reply>") && strings.HasSuffix(body, "</send_user_message_question_reply>") {
 			var replies []struct{ Question, Answer, QuestionItemID string }
@@ -292,7 +300,7 @@ func (t thread) verify(q protocol.Request) protocol.View {
 					yes = true
 				}
 				if reply.QuestionItemID != "" && yes && q.Approval == reply.Question+"\n"+reply.Answer {
-					return protocol.VerifyText(q, q.Approval, turn.ID+"/question/"+reply.QuestionItemID, turn.StartedAt)
+					return protocol.VerifyText(q, q.Approval, turn.ID+"/question/"+reply.QuestionItemID, at)
 				}
 			}
 			break
@@ -307,7 +315,7 @@ func (t thread) verify(q protocol.Request) protocol.View {
 				}
 			}
 		}
-		return protocol.VerifyReply(q, body, question, turn.ID, turn.StartedAt)
+		return protocol.VerifyReply(q, body, question, turn.ID, at)
 	}
 	return protocol.View{Error: protocol.ErrNoApproval.Error()}
 }

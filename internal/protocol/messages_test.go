@@ -45,3 +45,14 @@ func TestConflictingCounts(t *testing.T) {
 		t.Fatal("consistent counts")
 	}
 }
+
+func TestTaskDistribution(t *testing.T) {
+	if !AllowsSplit("Исправьте оба модуля", 2) || ConfirmsSplit("Исправьте оба модуля", 2) {
+		t.Fatal("a task and a short answer require different evidence")
+	}
+	for _, text := range []string{"только один чат", "only 1 chat", "создай 3 чата", "не 3 чата, а 2 чата"} {
+		if AllowsSplit(text, 2) {
+			t.Fatal(text)
+		}
+	}
+}

@@ -31,13 +31,23 @@ type Child struct {
 
 // Count only explicit chat counts. The recipient still checks the intent,
 // exact subtask and boundaries before claiming any authority.
-var splitCount = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])([0-9]+|два|двух|три|тр[её]х|two|three)(?:\s+(?:доп\.?|(?:дополнительн|отдельн|нов)(?:ых|ые)|additional|new|extra))*\s+(чат[\pL\pN]*|chats[\pL\pN]*)`)
+var splitCount = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])([0-9]+|один|два|двух|три|тр[её]х|one|two|three)(?:\s+(?:доп\.?|(?:дополнительн|отдельн|нов)(?:ых|ые)|additional|new|extra))*\s+(чат[\pL\pN]*|chat[\pL\pN]*)`)
 
 func ConfirmsSplit(text string, n int) bool {
+	return matchesSplit(text, n, false)
+}
+
+// A direct assignment need not mention the implementation detail of how
+// many chats to use. Explicit limits must still agree with the plan.
+func AllowsSplit(text string, n int) bool {
+	return matchesSplit(text, n, true)
+}
+
+func matchesSplit(text string, n int, unspecified bool) bool {
 	found := false
 	for _, m := range splitCount.FindAllStringSubmatch(text, -1) {
 		switch strings.ToLower(m[2]) {
-		case "чата", "чатов", "чатах", "chats":
+		case "чат", "чата", "чатов", "чатах", "chat", "chats":
 		default:
 			continue
 		}
@@ -55,5 +65,5 @@ func ConfirmsSplit(text string, n int) bool {
 		}
 		found = true
 	}
-	return found
+	return found || unspecified
 }

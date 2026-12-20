@@ -17,7 +17,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create [--model MODEL] reference-UUID title prompt | create --review [--model MODEL] reference-UUID title scope task < approval | create --task-edit --key KEY [--parent ID] [--model MODEL] UUID title scope task ... < approval | batch KEY | preflight UUID rights path task [files...] | delegate UUID rights path task < approval | grants | grant/cancel/finish ID | result ID | claim ID rights path task | check ID file...")
+		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create [--model MODEL] reference-UUID title prompt | create --review [--model MODEL] reference-UUID title scope task < approval | create --task-edit --key KEY [--parent ID] [--model MODEL] UUID title scope task ... | batch KEY | batch --parent ID | preflight UUID rights path task [files...] | delegate UUID rights path task < approval | grants | grant/cancel/finish ID | result ID | claim ID rights path task | check ID file...")
 	}
 	if err := protocol.LoadConfig(); err != nil {
 		return err
@@ -49,10 +49,13 @@ func run(args []string) error {
 		}
 		register = true
 	case "batch":
-		if len(args) != 2 {
-			return errors.New("expected batch key")
+		if len(args) == 3 && args[1] == "--parent" && args[2] != "" {
+			q.Parent = args[2]
+		} else if len(args) == 2 && args[1] != "--parent" {
+			q.Key = args[1]
+		} else {
+			return errors.New("expected batch KEY or batch --parent ID")
 		}
-		q.Key = args[1]
 	case "room":
 		if err := client.ParseRoom(&q, args[1:]); err != nil {
 			return err
@@ -147,7 +150,7 @@ func run(args []string) error {
 	default:
 		return errors.New("unknown command")
 	}
-	if q.Action == "delegate" || q.Action == "create-review" || q.Action == "create-task" {
+	if q.Action == "delegate" || q.Action == "create-review" || (q.Action == "create-task" && q.Parent == "") {
 		input, e := io.ReadAll(io.LimitReader(os.Stdin, 8193))
 		if e != nil || len(input) > 8192 {
 			return protocol.ErrNoApproval

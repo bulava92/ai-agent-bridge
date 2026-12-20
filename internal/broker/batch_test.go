@@ -52,6 +52,7 @@ func newBatch(t *testing.T, remote string, parent bool) *batchFixture {
 			t.Fatal(e)
 		}
 		f.q.Parent = r.Message.ID
+		f.q.Approval = ""
 		f.claim(protocol.Codex, batchOwner, f.q.Parent)
 	}
 	return f
@@ -115,6 +116,9 @@ func (f *batchFixture) start(before func(int), fail int) *protocol.Batch {
 			case "preflight":
 				v.ID = batchPeer
 			case "verify":
+				if f.q.Parent != "" {
+					f.t.Fatal("active parent must not ask for a second user instruction")
+				}
 				if j.Chat != batchOwner || j.Approval != f.q.Approval || j.Split != len(f.q.Parts) {
 					f.t.Fatal("wrong verifier", j)
 				}
@@ -255,7 +259,12 @@ func TestBatchValidation(t *testing.T) {
 	}
 	q = f.q
 	q.Approval = "create 3 chats"
-	if _, err := reserveBatch(f.db, q, "plan", f.proof); err == nil {
+	if _, err := batchPlan(q); err == nil {
+		t.Fatal("caller supplied parent approval")
+	}
+	coordinator := newBatch(t, protocol.DeepSeek, false)
+	coordinator.q.Approval = q.Approval
+	if _, err := reserveBatch(coordinator.db, coordinator.q, "plan", coordinator.proof); err == nil {
 		t.Fatal("wrong count")
 	}
 	q = f.q
@@ -353,4 +362,50 @@ func TestBatchLocalReply(t *testing.T) {
 	f.run(protocol.Codex, protocol.Request{Action: "cancel", Chat: g.From, Target: b.ID})
 	f.deny(protocol.Codex, question)
 	f.deny(protocol.Codex, answer)
+}
+
+func TestInheritedBatch(t *testing.T) {
+	f := newBatch(t, protocol.DeepSeek, true)
+	if _, err := f.db.Exec("UPDATE grants SET approval='',expires=1 WHERE id=?", f.q.Parent); err != nil {
+		t.Fatal(err)
+	}
+	f.proof = protocol.View{}
+	b := f.start(nil, 0)
+	status := protocol.Request{Action: "batch", Chat: batchBoss, Parent: f.q.Parent}
+	observed := f.run(protocol.DeepSeek, status).Batch
+	if observed.ID != b.ID || observed.Cancelled || observed.Parent != f.q.Parent {
+		t.Fatal(observed)
+	}
+	for i, c := range b.Children {
+		g := f.claim(f.remote, c.Chat, c.Grant)
+		if g.Scope != f.q.Parts[i].Scope || g.ParentID != f.q.Parent || !strings.Contains(g.Approval, "fix A B C") || !strings.Contains(g.Approval, f.q.Parent) {
+			t.Fatal(g)
+		}
+		local := status
+		local.Chat = c.Chat
+		f.deny(f.remote, local)
+	}
+	f.run(protocol.DeepSeek, protocol.Request{Action: "cancel", Chat: batchBoss, Target: f.q.Parent})
+	observed = f.run(protocol.DeepSeek, status).Batch
+	if !observed.Cancelled || len(observed.Children) != 2 {
+		t.Fatal(observed)
+	}
+	for _, c := range observed.Children {
+		if c.State != "cancelled" {
+			t.Fatal(c)
+		}
+	}
+	q := f.q
+	q.Key = "more"
+	if _, err := f.p.createBatch(f.db, protocol.Codex, q); err == nil {
+		t.Fatal("revoked parent reused")
+	}
+}
+
+func TestCoordinatorAssignment(t *testing.T) {
+	f := newBatch(t, protocol.Codex, false)
+	f.q.Approval = "Please fix A and B in their respective repositories."
+	if b := f.start(nil, 0); len(b.Children) != 2 {
+		t.Fatal(b)
+	}
 }

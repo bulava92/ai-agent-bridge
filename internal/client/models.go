@@ -49,7 +49,7 @@ func CreateArgs(args []string, q *protocol.Request) ([]string, error) {
 	}
 	if batch {
 		if q.Key == "" || (len(rest) != 7 && len(rest) != 10) || !protocol.UUID.MatchString(rest[0]) {
-			return nil, errors.New("usage: mandarin create --task-edit --key KEY [--parent GRANT_ID] [--model MODEL] UUID title scope task title scope task [title scope task] < approval")
+			return nil, errors.New("usage: mandarin create --task-edit --key KEY [--parent GRANT_ID] [--model MODEL] UUID title scope task title scope task [title scope task] (approval on stdin unless --parent)")
 		}
 		q.Action, q.Target = "create-task", rest[0]
 		for i := 1; i < len(rest); i += 3 {
