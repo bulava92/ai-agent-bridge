@@ -139,7 +139,7 @@ func TestOneShot(t *testing.T) {
 
 func TestGrantValidation(t *testing.T) {
 	q := protocol.Request{Action: "verify", Chat: ownerID, Target: ownerID, Scope: "/srv/projects/example", Text: "проверь", Approval: "прошу проверь", Rights: "review"}
-	for _, bad := range []string{"sudo", "prod", "all", "edit,edit", "commit,push", ""} {
+	for _, bad := range []string{"sudo", "prod", "all", "edit,edit", "network", ""} {
 		copy := q
 		copy.Rights = bad
 		if _, err := validateGrant(copy); err == nil {
@@ -149,6 +149,87 @@ func TestGrantValidation(t *testing.T) {
 	q.Scope = "/srv/projects/production"
 	if _, err := validateGrant(q); err == nil {
 		t.Fatal("missing PROD approval")
+	}
+}
+
+func TestDevGitGrant(t *testing.T) {
+	const roots = "/srv/projects/app,/srv/projects/ui"
+	q := protocol.Request{
+		Action: "delegate", Chat: ownerID, Target: targetID, Scope: roots, Rights: "push,commit,gitea",
+		Text:     "Тематические коммиты; push в origin и закрытие app#1, ui#2",
+		Approval: "Поручи закоммитить по темам, запушить оба репозитория и закрыть задачи",
+	}
+	rights, err := validateGrant(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := q
+	pre.Approval = ""
+	if _, err := validateGrant(pre); err != protocol.ErrNoApproval {
+		t.Fatal("missing approval", err)
+	}
+	pre.Action = "preflight"
+	if _, err := validateGrant(pre); err != nil {
+		t.Fatal(err)
+	}
+	for _, right := range []string{"commit", "push", "gitea", "commit,push"} {
+		part := q
+		part.Rights = right
+		if _, err := validateGrant(part); err != nil {
+			t.Fatal(right, err)
+		}
+	}
+	for _, scope := range []string{roots + ",/srv/projects/production", roots + ",/tmp/ui", roots + ",/srv/projects/app", "/srv/projects/app/src"} {
+		bad := q
+		bad.Scope = scope
+		if _, err := validateGrant(bad); err == nil {
+			t.Fatal(scope)
+		}
+	}
+	for _, extra := range []string{"network", "prod", "sudo", "git-history", "delete", "push", "task-edit"} {
+		bad := q
+		bad.Scope, bad.Approval, bad.Rights = "/srv/projects/app", q.Text, q.Rights+","+extra
+		if _, err := validateGrant(bad); err == nil {
+			t.Fatal(extra)
+		}
+	}
+	db, err := openDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	run := func(agent string, req protocol.Request) protocol.Response {
+		t.Helper()
+		r, err := handle(db, agent, req, 102)
+		if err != nil {
+			t.Fatal(req.Action, err)
+		}
+		return r
+	}
+	run(protocol.Codex, protocol.Request{Action: "register", Chat: ownerID, Project: protocol.Codex})
+	run(protocol.DeepSeek, protocol.Request{Action: "register", Chat: targetID, Project: protocol.DeepSeek})
+	proof := protocol.View{ID: ownerID, Instruction: "one", At: 100}
+	r, err := issue(db, protocol.Codex, q, rights, proof, 102)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r.Message.ID
+	run(protocol.DeepSeek, protocol.Request{Action: "take", Project: protocol.DeepSeek})
+	claim := protocol.Request{Action: "claim", Chat: targetID, Target: id, Scope: roots, Rights: "commit,gitea,push", Text: q.Text}
+	if g := run(protocol.DeepSeek, claim).Grant; !g.Accepted || g.State != "claimed" || g.Approval != q.Approval {
+		t.Fatal("expected one claim with original approval")
+	}
+	if _, err := handle(db, protocol.DeepSeek, claim, 102); err == nil {
+		t.Fatal("second claim")
+	}
+	if g := run(protocol.DeepSeek, protocol.Request{Action: "finish", Chat: targetID, Target: id}).Grant; g.State != "completed" {
+		t.Fatal("expected completed grant")
+	}
+	for _, right := range rights {
+		q.Rights = right
+		if _, err := issue(db, protocol.Codex, q, []string{right}, proof, 105); err == nil {
+			t.Fatal("reused right", right)
+		}
 	}
 }
 

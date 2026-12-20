@@ -9,6 +9,22 @@ import (
 
 func Workspace() string { return Setting("MANDARIN_WORKSPACE", "/srv/projects") }
 
+// RepositoryGrant requires exact DEV checkouts for every root in scope.
+// General network access is separate from Gitea issue operations.
+func (q Request) RepositoryGrant() bool {
+	if q.Rights == TaskEdit {
+		return true
+	}
+	for _, right := range strings.Split(q.Rights, ",") {
+		switch right {
+		case "commit", "push", "gitea":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func ProtectedPath(path string) bool {
 	prod := Setting("MANDARIN_PROD_ROOT", "/srv/projects/production")
 	return path == prod || strings.HasPrefix(path, prod+"/") || strings.HasPrefix(prod, path+"/")

@@ -115,7 +115,7 @@ func readTitles(ids []string) map[string]*protocol.ChatInfo {
 // Check existing components in order, without following a symlink. A task
 // may create a file or directory, but cannot enter another checkout.
 func checkScope(q protocol.Request) error {
-	if q.Rights != protocol.TaskEdit {
+	if !q.RepositoryGrant() {
 		return protocol.CheckPath(q.Scope)
 	}
 	roots := strings.Split(q.Scope, ",")

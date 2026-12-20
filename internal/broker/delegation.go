@@ -58,26 +58,33 @@ func validateGrant(q protocol.Request) ([]string, error) {
 	}
 	rights := strings.Split(q.Rights, ",")
 	slices.Sort(rights)
+	repositories := q.RepositoryGrant()
+	if repositories {
+		if err := validateTaskPaths(q.Scope, q.Paths); err != nil {
+			return nil, err
+		}
+		// Reject an ordinary nested directory before consuming the approval.
+		for _, root := range strings.Split(q.Scope, ",") {
+			if filepath.Dir(root) != protocol.Workspace() {
+				if err := protocol.CheckTaskRoot(root); err != nil {
+					return nil, err
+				}
+			}
+		}
+	} else if strings.Contains(q.Scope, ",") || slices.Contains(rights, "gitea") ||
+		(slices.Contains(rights, "commit") && slices.Contains(rights, "push")) {
+		return nil, errors.New("expected task-edit or only commit, push and gitea on DEV repositories")
+	}
 	for i, right := range rights {
 		if i > 0 && rights[i-1] == right {
 			return nil, errors.New("duplicate right")
 		}
+		if repositories {
+			continue
+		}
 		switch right {
 		case protocol.TaskEdit:
-			if len(rights) != 1 {
-				return nil, errors.New("task-edit cannot be combined with other rights")
-			}
-			if err := validateTaskPaths(q.Scope, q.Paths); err != nil {
-				return nil, err
-			}
-			// Reject an ordinary nested directory before consuming the approval.
-			for _, root := range strings.Split(q.Scope, ",") {
-				if filepath.Dir(root) != protocol.Workspace() {
-					if err := protocol.CheckTaskRoot(root); err != nil {
-						return nil, err
-					}
-				}
-			}
+			return nil, errors.New("task-edit cannot be combined with other rights")
 		case "review", "edit":
 		case "test", "build", "sudo", "prod", "deploy", "delete", "commit", "push", "restart", "db", "config", "publish", "git-history", "network":
 			if q.Action == "preflight" {
@@ -93,9 +100,6 @@ func validateGrant(q protocol.Request) ([]string, error) {
 		default:
 			return nil, errors.New("unknown right")
 		}
-	}
-	if slices.Contains(rights, "commit") && slices.Contains(rights, "push") {
-		return nil, errors.New("commit and push require separate grants")
 	}
 	if protocol.ProtectedPath(q.Scope) && !slices.Contains(rights, "prod") {
 		return nil, errors.New("missing prod right")

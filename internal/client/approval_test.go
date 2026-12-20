@@ -172,6 +172,18 @@ func TestTaskScope(t *testing.T) {
 		}
 	}
 	q.Paths = nil
+	q.Rights = "commit,gitea,push"
+	if v := execute(q); v.ID != ownerID {
+		t.Fatal(v.Error)
+	}
+	if err := os.Symlink(b, root+"/alias"); err != nil {
+		t.Fatal(err)
+	}
+	q.Scope = a + "," + root + "/alias"
+	if execute(q).Error == "" {
+		t.Fatal("accepted a symlink as second Git root")
+	}
+	q.Rights = protocol.TaskEdit
 	q.Scope = root
 	if execute(q).Error == "" {
 		t.Fatal("accepted non-repository")
