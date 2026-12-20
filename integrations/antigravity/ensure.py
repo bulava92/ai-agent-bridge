@@ -28,6 +28,7 @@ from common import (
     resolve_agy_bin,
     sanitize_error,
     save_json_atomic,
+    strip_sender_env,
     utc_now,
     worker_paths,
 )
@@ -137,6 +138,7 @@ def start_worker_detached(project: str, state_dir: Path) -> tuple[bool, dict[str
         with os.fdopen(fd, "a", encoding="utf-8") as err_fh:
             subprocess.Popen(
                 [sys.executable, str(worker_script), "--project", project],
+                env=strip_sender_env(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=err_fh,

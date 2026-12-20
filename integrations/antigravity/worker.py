@@ -34,7 +34,7 @@ from common import (
     resolve_agy_bin,
     sanitize_error,
     save_json_atomic,
-    sender_database,
+    strip_sender_env,
     utc_now,
     worker_paths,
 )
@@ -106,6 +106,7 @@ def deliver_message(agy_bin: str, msg: dict[str, Any]) -> tuple[bool, str, bool]
     try:
         proc = subprocess.run(
             [agy_bin, "agentapi", "send-message", f"--title={title}", recipient, body],
+            env=strip_sender_env(),
             capture_output=True,
             text=True,
             timeout=30.0,
@@ -177,9 +178,6 @@ def main() -> int:
         "started_at": utc_now(),
         "healthz_ok_at_start": health_ok,
     }
-    sender_db = sender_database()
-    if sender_db:
-        meta["sender_db"] = str(sender_db)
     save_json_atomic(paths["meta"], meta, mode=0o600)
 
     stop_state = {"stop": False}

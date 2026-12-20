@@ -16,6 +16,17 @@ from typing import Any
 
 DEFAULT_MANDARIN_BIN = "/usr/local/bin/mandarin"
 TOKEN_RE = re.compile(r"(csrf|token|authorization|bearer)[\s:=]+[^\s\"',}]+", re.IGNORECASE)
+SENDER_ENV_VARS = (
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+    "ANTIGRAVITY_TRAJECTORY_ID",
+    "ANTIGRAVITY_SOURCE_METADATA",
+)
+
+
+def strip_sender_env(env: dict[str, str] | os._Environ[str] | None = None) -> dict[str, str]:
+    src = os.environ if env is None else env
+    return {k: v for k, v in src.items() if k not in SENDER_ENV_VARS}
 
 
 def utc_now() -> str:

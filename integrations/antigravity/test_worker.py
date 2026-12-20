@@ -71,7 +71,8 @@ class DeliveryTest(unittest.TestCase):
                 self.assertEqual(worker.main(), int(bool(error or code)))
                 send.assert_called_once()
                 args, kwargs = send.call_args
-                self.assertNotIn("env", kwargs)
+                for key in common.SENDER_ENV_VARS:
+                    self.assertNotIn(key, kwargs["env"])
                 self.assertEqual(args[0][-2:], [RECIPIENT, "🍊 от Codex\nhello"])
                 self.assertEqual(broker.call_args.args[1], ["fail" if error or code else "ack", self.msg["id"]])
                 self.assertEqual(bool(states[-1].get("sender_missing")), stale)
