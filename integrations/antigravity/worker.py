@@ -115,29 +115,29 @@ def deliver_message(agy_bin: str, msg: dict[str, Any]) -> tuple[bool, str, bool]
     except Exception as exc:
         return False, sanitize_error(str(exc)), False
 
-    detail = sanitize_error(proc.stderr or proc.stdout)
+    # agentapi can exit nonzero with a JSON error on either stream. Decode
+    # it before matching the quoted conversation ID or truncating the log.
+    detail = proc.stderr or proc.stdout
+    for is_output, stream in ((True, proc.stdout), (False, proc.stderr)):
+        if not stream:
+            continue
+        try:
+            parsed = json.loads(stream)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict) and parsed.get("error"):
+            detail = str(parsed["error"])
+            break
+        if is_output and proc.returncode == 0 and isinstance(parsed, dict):
+            return True, "delivered", False
+
+    detail = sanitize_error(detail)
     stale_hint = any(
         marker in detail.lower()
         for marker in ("401", "csrf", "connection refused", "connect:", "eof", "unavailable")
     )
-
-    if proc.returncode != 0:
-        return False, detail or f"exit_code={proc.returncode}", stale_hint
-
-    try:
-        parsed = json.loads(proc.stdout)
-    except ValueError:
-        return False, detail or "invalid_agentapi_json", stale_hint
-
-    if isinstance(parsed, dict) and parsed.get("error"):
-        err = sanitize_error(str(parsed.get("error")))
-        err_stale = any(
-            marker in err.lower()
-            for marker in ("401", "csrf", "connection refused", "unavailable")
-        )
-        return False, err, err_stale
-
-    return True, "delivered", False
+    reason = f"exit_code={proc.returncode}" if proc.returncode else "invalid_agentapi_json"
+    return False, detail or reason, stale_hint
 
 
 def main() -> int:

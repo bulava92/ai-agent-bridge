@@ -51,21 +51,27 @@ class DeliveryTest(unittest.TestCase):
             self.assertEqual(common.inspect_worker("-")[1], "sender_missing")
 
     def test_delivery(self):
-        for error, stale in [
-            ("", False), (f"invalid_argument: sender conversation {SENDER} not found", True),
-            (f"recipient conversation {RECIPIENT} not found", False),
+        missing = f'invalid_argument: sender conversation "{SENDER}" not found'
+        for error, code, stderr, stale in [
+            ("", 0, False, False),
+            (f"invalid_argument: sender conversation {SENDER} not found", 0, False, True),
+            (missing, 1, False, True),
+            (missing, 1, True, True),
+            (f'recipient conversation "{RECIPIENT}" not found', 1, False, False),
+            ("", 1, False, False),
         ]:
             states = []
             def record(path, meta, **kwargs):
                 states.append(dict(meta))
             output = json.dumps({"error": error, "response": {}})
-            with self.subTest(error=error), patch.object(worker, "save_json_atomic", record), \
+            result = subprocess.CompletedProcess([], code, "" if stderr else output, output if stderr else "")
+            with self.subTest(error=error, code=code, stderr=stderr), patch.object(worker, "save_json_atomic", record), \
                     patch.object(worker, "run_mandarin", side_effect=[(0, json.dumps(self.msg), ""), (0, "", "")]) as broker, \
-                    patch.object(worker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output, "")) as send:
-                self.assertEqual(worker.main(), int(bool(error)))
+                    patch.object(worker.subprocess, "run", return_value=result) as send:
+                self.assertEqual(worker.main(), int(bool(error or code)))
                 send.assert_called_once()
                 args, kwargs = send.call_args
                 self.assertNotIn("env", kwargs)
                 self.assertEqual(args[0][-2:], [RECIPIENT, "🍊 от Codex\nhello"])
-                self.assertEqual(broker.call_args.args[1], ["fail" if error else "ack", self.msg["id"]])
+                self.assertEqual(broker.call_args.args[1], ["fail" if error or code else "ack", self.msg["id"]])
                 self.assertEqual(bool(states[-1].get("sender_missing")), stale)
