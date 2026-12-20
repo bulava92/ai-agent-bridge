@@ -160,14 +160,14 @@ func TestDeepSeekModel(t *testing.T) {
 
 func TestTaskEditFlags(t *testing.T) {
 	rest := []string{ownerID, "UI", "/srv/ui", "edit headings", "API", "/srv/api", "edit routes"}
-	for _, prefix := range []string{"create --task-edit --key r1 --parent msg-example --model model-1", "create --model=model-1 --key r1 --task-edit --parent msg-example"} {
+	for _, prefix := range []string{"create --task-edit --key r1 --parent msg-example --model model-1", "create --model=model-1 --key=r1 --task-edit --parent=msg-example"} {
 		q := protocol.Request{Action: "create"}
 		_, err := CreateArgs(append(strings.Fields(prefix), rest...), &q)
 		if err != nil || q.Action != "create-task" || q.Model != "model-1" || q.Parent != "msg-example" || q.Key != "r1" || q.Target != ownerID || len(q.Parts) != 2 || q.Parts[1].Task != "edit routes" {
 			t.Fatal(q, err)
 		}
 	}
-	for _, prefix := range []string{"create --task-edit", "create --task-edit --key r --review", "create --task-edit --task-edit --key r", "create --key r", "create --task-edit --key a --key b"} {
+	for _, prefix := range []string{"create --task-edit", "create --task-edit --key r --review", "create --task-edit --task-edit --key r", "create --key r", "create --task-edit --key a --key=b", "create --task-edit --key=", "create --task-edit=x --key a"} {
 		if _, err := CreateArgs(append(strings.Fields(prefix), rest...), &protocol.Request{}); err == nil {
 			t.Fatal(prefix)
 		}

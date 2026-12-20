@@ -320,3 +320,37 @@ func TestBatchBindingFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchArchiveDuringLaunch(t *testing.T) {
+	f := newBatch(t, protocol.Antigravity, true)
+	b := f.start(func(slot int) {
+		if slot != 1 {
+			t.Fatal("started after archive")
+		}
+		f.run(protocol.DeepSeek, protocol.Request{Action: "archive", Chat: batchBoss, Target: batchBoss})
+	}, 0)
+	if b.Children[0].State != "unassigned" || b.Children[1].State != "skipped" {
+		t.Fatal(b)
+	}
+	f.run(protocol.DeepSeek, protocol.Request{Action: "restore", Chat: batchBoss, Target: batchBoss})
+	f.run(protocol.Codex, f.parentCheck("b/file"))
+}
+
+func TestBatchLocalReply(t *testing.T) {
+	f := newBatch(t, protocol.Codex, false)
+	b := f.start(nil, 2)
+	g := f.claim(protocol.Codex, b.Children[0].Chat, b.Children[0].Grant)
+	f.deny(protocol.Codex, protocol.Request{Action: "send", Chat: g.To, Target: g.From, Text: "direct"})
+	question := protocol.Request{Action: "reply", Chat: g.To, Target: g.ID, Text: "which file?"}
+	msg := f.run(protocol.Codex, question).Message
+	if m := f.run(protocol.Codex, protocol.Request{Action: "take", Project: protocol.Codex}).Message; m.ID != msg.ID || m.To != g.From {
+		t.Fatal("wrong recipient", m)
+	}
+	answer := protocol.Request{Action: "reply", Chat: g.From, Target: msg.ID, Text: "list.go"}
+	if f.run(protocol.Codex, answer).Message.To != g.To {
+		t.Fatal("wrong thread")
+	}
+	f.run(protocol.Codex, protocol.Request{Action: "cancel", Chat: g.From, Target: b.ID})
+	f.deny(protocol.Codex, question)
+	f.deny(protocol.Codex, answer)
+}

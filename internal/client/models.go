@@ -16,24 +16,26 @@ func CreateArgs(args []string, q *protocol.Request) ([]string, error) {
 	review, batch := false, false
 	rest := args[1:]
 	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
-		opt := rest[0]
+		opt, value, inline := strings.Cut(rest[0], "=")
 		rest = rest[1:]
 		switch {
-		case opt == "--task-edit" && !review && !batch:
+		case opt == "--task-edit" && !inline && !review && !batch:
 			batch = true
-		case (opt == "--key" || opt == "--parent") && len(rest) > 0:
+		case opt == "--key" || opt == "--parent":
+			if !inline && len(rest) > 0 {
+				value, rest = rest[0], rest[1:]
+			}
 			field := &q.Key
 			if opt == "--parent" {
 				field = &q.Parent
 			}
-			if *field != "" || rest[0] == "" || strings.HasPrefix(rest[0], "-") {
+			if *field != "" || value == "" || strings.HasPrefix(value, "-") {
 				return nil, errors.New("invalid or duplicate batch option")
 			}
-			*field, rest = rest[0], rest[1:]
-		case opt == "--review" && !review && !batch:
+			*field = value
+		case opt == "--review" && !inline && !review && !batch:
 			review = true
-		case (opt == "--model" || strings.HasPrefix(opt, "--model=")) && q.Model == "":
-			value, inline := strings.CutPrefix(opt, "--model=")
+		case opt == "--model" && q.Model == "":
 			if !inline && len(rest) > 0 {
 				value, rest = rest[0], rest[1:]
 			}

@@ -214,13 +214,19 @@ func (p *pending) createBatch(db *sql.DB, agent string, q protocol.Request) (r p
 	return handle(db, agent, status, time.Now().Unix())
 }
 
+// A helper needs the same live parent at launch, claim and every check.
+const liveBatch = `b.cancelled=0 AND (b.parent IS NULL OR EXISTS(
+ SELECT 1 FROM grants p JOIN messages m ON m.id=p.id JOIN directory d ON d.id=m.sender
+ WHERE p.id=b.parent AND p.state='active' AND d.archived=0))`
+
 func (p *pending) startHelper(db *sql.DB, agent, remote string, q protocol.Request, proof protocol.View, id string, slot int) error {
 	var creation, last int64
-	err := db.QueryRow(`UPDATE batch_children SET state='launching'
- WHERE batch=? AND slot=? AND state='reserved' AND EXISTS(SELECT 1 FROM batches b
- WHERE b.id=batch AND b.cancelled=0 AND (b.parent IS NULL OR EXISTS(SELECT 1 FROM grants WHERE id=b.parent AND state='active')))
- RETURNING creation,(SELECT coalesce(max(rowid),0) FROM chats)`, id, slot).Scan(&creation, &last)
-	if errors.Is(err, sql.ErrNoRows) {
+	var state string
+	err := db.QueryRow(`UPDATE batch_children SET state=CASE WHEN EXISTS(
+ SELECT 1 FROM batches b WHERE b.id=batch AND `+liveBatch+`) THEN 'launching' ELSE 'skipped' END
+ WHERE batch=? AND slot=? AND state='reserved'
+ RETURNING state,creation,(SELECT coalesce(max(rowid),0) FROM chats)`, id, slot).Scan(&state, &creation, &last)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && state == "skipped" {
 		return nil
 	}
 	if err != nil {
@@ -295,9 +301,8 @@ func cancelBatch(tx *sql.Tx, id string) error {
 
 func taskGuard(tx *sql.Tx, q protocol.Request, g *protocol.Grant, now int64) error {
 	var allowed bool
-	err := tx.QueryRow(`SELECT b.id,coalesce(b.parent,''),b.cancelled=0 AND (b.parent IS NULL OR (p.state='active' AND EXISTS(
- SELECT 1 FROM messages m JOIN directory d ON d.id=m.sender WHERE m.id=p.id AND d.archived=0)))
- FROM batches b JOIN batch_children c ON c.batch=b.id LEFT JOIN grants p ON p.id=b.parent WHERE c.grant_id=?`, g.ID).Scan(&g.BatchID, &g.ParentID, &allowed)
+	err := tx.QueryRow(`SELECT b.id,coalesce(b.parent,''),`+liveBatch+`
+ FROM batches b JOIN batch_children c ON c.batch=b.id WHERE c.grant_id=?`, g.ID).Scan(&g.BatchID, &g.ParentID, &allowed)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}

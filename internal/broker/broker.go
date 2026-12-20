@@ -271,8 +271,20 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 			}
 		}
 		var peer string
-		if e := tx.QueryRow("SELECT agent FROM directory WHERE id=? AND archived=0", m.To).Scan(&peer); e != nil || (peer == agent && q.Action != "delegate" && !q.GrantNotice) {
+		if e := tx.QueryRow("SELECT agent FROM directory WHERE id=? AND archived=0", m.To).Scan(&peer); e != nil {
 			return r, errors.New("select an active chat on the other platform")
+		}
+		if peer == agent && q.Action != "delegate" && !q.GrantNotice {
+			// Same-platform clarification is limited to the reply chain of
+			// a live batch grant. The normal hop and delivery limits apply.
+			var live bool
+			if q.Action != "reply" || tx.QueryRow(`WITH RECURSIVE chain(id) AS (
+ SELECT ? UNION SELECT m.parent FROM messages m JOIN chain ON m.id=chain.id WHERE m.parent<>'')
+ SELECT EXISTS(SELECT 1 FROM chain JOIN batch_children c ON c.grant_id=chain.id
+ JOIN grants g ON g.id=c.grant_id JOIN batches b ON b.id=c.batch
+ WHERE (g.state='active' OR (g.state='pending' AND g.expires>?)) AND `+liveBatch+`)`, m.Reply, now).Scan(&live) != nil || !live {
+				return r, errors.New("expected a reply to a live helper grant")
+			}
 		}
 		// Suppress repeated sends even when a client retried after losing its response.
 		if q.Action != "delegate" && !q.GrantNotice {

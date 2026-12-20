@@ -287,7 +287,8 @@ func (t thread) verify(q protocol.Request) protocol.View {
 			for _, reply := range replies {
 				answer := strings.ToLower(strings.TrimSpace(reply.Answer))
 				yes := answer == "да" || strings.HasPrefix(answer, "да,") || strings.HasPrefix(answer, "да ") || strings.HasPrefix(answer, "разрешаю") || answer == "yes"
-				if q.Rights == "review" && (answer == "выдай" || answer == "давай" || answer == "подтверждаю") {
+				split := q.Rights == protocol.TaskEdit && protocol.ConfirmsSplit(reply.Question, q.Split)
+				if (q.Rights == "review" || split) && (answer == "выдай" || answer == "давай" || answer == "подтверждаю") {
 					yes = true
 				}
 				if reply.QuestionItemID != "" && yes && q.Approval == reply.Question+"\n"+reply.Answer {

@@ -31,17 +31,29 @@ type Child struct {
 
 // Count only explicit chat counts. The recipient still checks the intent,
 // exact subtask and boundaries before claiming any authority.
-var splitCount = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(2|3|два|двух|три|тр[её]х|two|three)(?:\s+(?:доп\.?|(?:дополнительн|отдельн|нов)(?:ых|ые)|additional|new|extra))*\s+(?:чат(?:а|ов|ах)|chats)(?:$|[^\pL\pN])`)
+var splitCount = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])([0-9]+|два|двух|три|тр[её]х|two|three)(?:\s+(?:доп\.?|(?:дополнительн|отдельн|нов)(?:ых|ые)|additional|new|extra))*\s+(чат[\pL\pN]*|chats[\pL\pN]*)`)
 
 func ConfirmsSplit(text string, n int) bool {
-	m := splitCount.FindStringSubmatch(text)
-	if m == nil {
-		return false
+	found := false
+	for _, m := range splitCount.FindAllStringSubmatch(text, -1) {
+		switch strings.ToLower(m[2]) {
+		case "чата", "чатов", "чатах", "chats":
+		default:
+			continue
+		}
+		switch strings.ToLower(m[1]) {
+		case "2", "два", "двух", "two":
+			if n != 2 {
+				return false
+			}
+		case "3", "три", "трех", "трёх", "three":
+			if n != 3 {
+				return false
+			}
+		default:
+			return false
+		}
+		found = true
 	}
-	switch strings.ToLower(m[1]) {
-	case "2", "два", "двух", "two":
-		return n == 2
-	default:
-		return n == 3
-	}
+	return found
 }

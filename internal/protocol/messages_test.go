@@ -34,3 +34,14 @@ func TestSplitConsent(t *testing.T) {
 		t.Fatal("split consent reused for ordinary task")
 	}
 }
+
+func TestConflictingCounts(t *testing.T) {
+	for _, text := range []string{"не 3 чата, а 2 чата", "2 чата/3 чата", "three chats or two chats", "раньше два чата, теперь 3 новых чата"} {
+		if ConfirmsSplit(text, 2) || ConfirmsSplit(text, 3) {
+			t.Fatal(text)
+		}
+	}
+	if !ConfirmsSplit("Создать 2 чата?\nДа, два чата.", 2) {
+		t.Fatal("consistent counts")
+	}
+}

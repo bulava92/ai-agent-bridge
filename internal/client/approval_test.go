@@ -75,16 +75,29 @@ func TestQuestionConsent(t *testing.T) {
 	th.ID = ownerID
 	q := protocol.Request{Chat: ownerID, Rights: "restart"}
 	question := "Перезапустить для проверки подписи «🍊 от Antigravity»?"
-	for _, answer := range []string{"Да, один раз", "Нет"} {
+	for _, answer := range []string{"Да, один раз", "Нет", "подтверждаю"} {
 		raw, _ := json.Marshal([]map[string]string{{"questionItemId": "item", "question": question, "answer": answer}})
 		th.Turns[0].Items[1].Content, _ = json.Marshal([]map[string]string{{"type": "text", "text": "<send_user_message_question_reply>" + string(raw) + "</send_user_message_question_reply>"}})
 		q.Approval = question + "\n" + answer
-		if ok := th.verify(q).Instruction != ""; ok != (answer != "Нет") {
+		if ok := th.verify(q).Instruction != ""; ok != (answer == "Да, один раз") {
 			t.Fatal("invalid question check")
 		}
 		q.Approval = "старый запрос"
 		if th.verify(q).Error == "" {
 			t.Fatal("used older instruction")
+		}
+	}
+	question = "Создать 2 чата для правок API и UI?"
+	q.Rights = protocol.TaskEdit
+	for _, answer := range []string{"выдай", "давай", "подтверждаю"} {
+		raw, _ := json.Marshal([]map[string]string{{"questionItemId": "item", "question": question, "answer": answer}})
+		th.Turns[0].Items[1].Content, _ = json.Marshal([]map[string]string{{"type": "text", "text": "<send_user_message_question_reply>" + string(raw) + "</send_user_message_question_reply>"}})
+		q.Approval = question + "\n" + answer
+		for _, n := range []int{0, 2, 3} {
+			q.Split = n
+			if ok := th.verify(q).Instruction != ""; ok != (n == 2) {
+				t.Fatal(answer, n)
+			}
 		}
 	}
 }
