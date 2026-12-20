@@ -38,7 +38,7 @@ func openDB(path string) (*sql.DB, error) {
  state TEXT NOT NULL DEFAULT 'queued', ready INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS delivery_labels(id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, label TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS pending ON messages(state,ready);
- CREATE INDEX IF NOT EXISTS recent ON messages(created);` + completionSchema + roomSchema + modelSchema)
+ CREATE INDEX IF NOT EXISTS recent ON messages(created);` + completionSchema + roomSchema + modelSchema + lockSchema)
 	if err == nil {
 		// On upgrade, keep prior service messages in history but never deliver
 		// an unfinished request or its notice as a new direct message.
@@ -77,6 +77,8 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 	switch q.Action {
 	case "health":
 		return r, nil
+	case "locks":
+		return lockAction(tx, agent, q, now)
 	case "titles":
 		// nil means confirmed absent. An omitted ID means unknown, e.g. an offline client.
 		for id, info := range q.Titles {
@@ -195,6 +197,8 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 	switch q.Action {
 	case "room-create", "room-list", "room-send", "room-history", "room-leave", "room-close":
 		return roomAction(tx, agent, q, now)
+	case "lock", "unlock":
+		return lockAction(tx, agent, q, now)
 	case "archive", "restore":
 		res, e := tx.Exec(`INSERT INTO visibility(id,archived)
  SELECT id,? FROM directory WHERE id=? AND (agent=? OR EXISTS(
@@ -283,6 +287,9 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 }
 
 func expire(db *sql.DB, now time.Time) error {
+	if _, err := db.Exec("DELETE FROM file_locks WHERE expires<=?", now.Unix()); err != nil {
+		return err
+	}
 	if _, err := db.Exec("UPDATE messages SET state='expired' WHERE state IN ('queued','leased') AND created<=?", now.Unix()-86400); err != nil {
 		return err
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -16,7 +17,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create [--model MODEL] reference-UUID title prompt")
+		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | lock [--ttl MIN] [--note TEXT] PATH... | unlock [PATH...] | locks [PATH...] | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create [--model MODEL] reference-UUID title prompt")
 	}
 	if err := protocol.LoadConfig(); err != nil {
 		return err
@@ -93,6 +94,37 @@ func run(args []string) error {
 			}
 			q.Archived = true
 		}
+	case "lock", "unlock", "locks":
+		register = q.Action != "locks"
+		rest := args[1:]
+		for q.Action == "lock" && len(rest) > 0 && strings.HasPrefix(rest[0], "--") {
+			if len(rest) < 2 {
+				return fmt.Errorf("missing value for %s", rest[0])
+			}
+			switch rest[0] {
+			case "--ttl":
+				ttl, e := strconv.Atoi(rest[1])
+				if e != nil || ttl < 1 || ttl > 480 {
+					return errors.New("ttl must be 1..480 minutes")
+				}
+				q.TTL = ttl
+			case "--note":
+				q.Text = rest[1]
+			default:
+				return fmt.Errorf("unknown flag %s", rest[0])
+			}
+			rest = rest[2:]
+		}
+		if q.Action == "lock" && len(rest) == 0 {
+			return errors.New("usage: mandarin lock [--ttl MIN] [--note TEXT] PATH...")
+		}
+		for _, p := range rest {
+			abs, e := filepath.Abs(p)
+			if e != nil {
+				return e
+			}
+			q.Paths = append(q.Paths, abs)
+		}
 	case "health", "inbox", "origin":
 	case "register":
 		q.Text = strings.Join(args[1:], " ")
@@ -136,6 +168,26 @@ func run(args []string) error {
 			r.Rooms = []protocol.Room{}
 		}
 		return enc.Encode(r.Rooms)
+	case "locks", "unlock":
+		if r.Locks == nil {
+			r.Locks = []protocol.FileLock{}
+		}
+		return enc.Encode(r.Locks)
+	case "lock":
+		if len(r.Conflicts) > 0 {
+			_ = enc.Encode(struct {
+				Locked    bool                `json:"locked"`
+				Conflicts []protocol.FileLock `json:"conflicts"`
+			}{false, r.Conflicts})
+			return errors.New("file lock conflict")
+		}
+		if r.Locks == nil {
+			r.Locks = []protocol.FileLock{}
+		}
+		return enc.Encode(struct {
+			Locked bool                `json:"locked"`
+			Locks  []protocol.FileLock `json:"locks"`
+		}{true, r.Locks})
 	case "list":
 		if r.Chats == nil {
 			r.Chats = []protocol.Chat{}

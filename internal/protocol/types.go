@@ -11,6 +11,8 @@ type ChatInfo struct {
 type Request struct {
 	Model    string   `json:",omitempty"`
 	Members  []string `json:",omitempty"`
+	Paths    []string `json:",omitempty"`
+	TTL      int      `json:",omitempty"`
 	To       string   `json:",omitempty"`
 	All      bool     `json:",omitempty"`
 	Parent   string   `json:",omitempty"`
@@ -53,7 +55,20 @@ type Message struct {
 	Status    string `json:"status,omitempty"`
 }
 
+type FileLock struct {
+	Path    string `json:"path"`
+	Owner   string `json:"owner"`
+	Agent   string `json:"agent"`
+	Name    string `json:"name,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Note    string `json:"note,omitempty"`
+	Created int64  `json:"created"`
+	Expires int64  `json:"expires"`
+}
+
 type Response struct {
+	Locks      []FileLock   `json:",omitempty"`
+	Conflicts  []FileLock   `json:",omitempty"`
 	Rooms      []Room       `json:",omitempty"`
 	Room       *Room        `json:",omitempty"`
 	Post       *Post        `json:",omitempty"`
