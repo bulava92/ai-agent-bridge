@@ -90,25 +90,13 @@ func readTitles(ids []string) map[string]*protocol.ChatInfo {
 // Check existing components in order, without following a symlink. A task
 // may create a file or directory, but cannot enter another checkout.
 func checkScope(q protocol.Request) error {
-	roots := []string{q.Scope}
-	if q.Rights == protocol.TaskEdit {
-		roots = strings.Split(q.Scope, ",")
+	if q.Rights != protocol.TaskEdit {
+		return protocol.CheckPath(q.Scope)
 	}
+	roots := strings.Split(q.Scope, ",")
 	for _, root := range roots {
-		path := "/"
-		for _, part := range strings.Split(strings.TrimPrefix(root, "/"), "/") {
-			path = filepath.Join(path, part)
-			info, err := os.Lstat(path)
-			if err != nil || info.Mode()&os.ModeSymlink != 0 {
-				return errors.New("scope must exist and contain no symbolic links")
-			}
-		}
-		if q.Rights != protocol.TaskEdit {
-			continue
-		}
-		git, err := os.Lstat(filepath.Join(root, ".git"))
-		if err != nil || (!git.IsDir() && !git.Mode().IsRegular()) {
-			return errors.New("task root must be a Git checkout")
+		if err := protocol.CheckTaskRoot(root); err != nil {
+			return err
 		}
 	}
 	for _, file := range q.Paths {

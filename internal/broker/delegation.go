@@ -43,18 +43,11 @@ func explicitOperation(approval, task string) bool {
 	return false
 }
 
-func workspace() string { return protocol.Setting("MANDARIN_WORKSPACE", "/srv/projects") }
-
-func protectedPath(path string) bool {
-	prod := protocol.Setting("MANDARIN_PROD_ROOT", "/srv/projects/production")
-	return path == prod || strings.HasPrefix(path, prod+"/") || strings.HasPrefix(prod, path+"/")
-}
-
 func validateGrant(q protocol.Request) ([]string, error) {
 	if len(q.Rights) > 128 {
 		return nil, errors.New("invalid rights")
 	}
-	if !filepath.IsAbs(q.Scope) || filepath.Clean(q.Scope) != q.Scope || q.Scope == "/" || q.Scope == workspace() || len(q.Scope) > 512 || strings.ContainsAny(q.Scope, "\r\n\x00\x1b*?[]") {
+	if !filepath.IsAbs(q.Scope) || filepath.Clean(q.Scope) != q.Scope || q.Scope == "/" || q.Scope == protocol.Workspace() || len(q.Scope) > 512 || strings.ContainsAny(q.Scope, "\r\n\x00\x1b*?[]") {
 		return nil, errors.New("expected a specific absolute project or file path")
 	}
 	rights := strings.Split(q.Rights, ",")
@@ -70,6 +63,14 @@ func validateGrant(q protocol.Request) ([]string, error) {
 			}
 			if err := validateTaskPaths(q.Scope, nil); err != nil {
 				return nil, err
+			}
+			// Reject an ordinary nested directory before consuming the approval.
+			for _, root := range strings.Split(q.Scope, ",") {
+				if filepath.Dir(root) != protocol.Workspace() {
+					if err := protocol.CheckTaskRoot(root); err != nil {
+						return nil, err
+					}
+				}
 			}
 		case "review", "edit":
 		case "test", "build", "sudo", "prod", "deploy", "delete", "commit", "push", "restart", "db", "config", "publish", "git-history", "network":
@@ -87,7 +88,7 @@ func validateGrant(q protocol.Request) ([]string, error) {
 	if slices.Contains(rights, "commit") && slices.Contains(rights, "push") {
 		return nil, errors.New("commit and push require separate grants")
 	}
-	if protectedPath(q.Scope) && !slices.Contains(rights, "prod") {
+	if protocol.ProtectedPath(q.Scope) && !slices.Contains(rights, "prod") {
 		return nil, errors.New("missing prod right")
 	}
 	if strings.TrimSpace(q.Text) != q.Text || q.Text == "" || utf8.RuneCountInString(q.Text) > 1600 || strings.ContainsAny(q.Text, "\r\n\x00\x1b") {
@@ -245,8 +246,11 @@ func grantAction(tx *sql.Tx, q protocol.Request, now int64) (protocol.Response, 
 func validateTaskPaths(scope string, files []string) error {
 	roots := strings.Split(scope, ",")
 	for i, root := range roots {
-		if filepath.Dir(root) != workspace() || filepath.Clean(root) != root || protectedPath(root) ||
-			strings.HasPrefix(filepath.Base(root), ".") || strings.ContainsAny(root, " *?[]\\\t\r\n\x00\x1b") || slices.Contains(roots[:i], root) {
+		overlap := slices.ContainsFunc(roots[:i], func(other string) bool {
+			return root == other || strings.HasPrefix(root, other+"/") || strings.HasPrefix(other, root+"/")
+		})
+		if overlap || !strings.HasPrefix(root, protocol.Workspace()+"/") || filepath.Clean(root) != root || protocol.ProtectedPath(root) ||
+			strings.Contains(root+"/", "/.git/") || strings.HasPrefix(filepath.Base(root), ".") || strings.ContainsAny(root, " *?[]\\\t\r\n\x00\x1b") {
 			return errors.New("expected distinct DEV repositories under MANDARIN_WORKSPACE")
 		}
 	}

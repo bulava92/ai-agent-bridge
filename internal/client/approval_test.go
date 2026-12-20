@@ -138,6 +138,7 @@ func TestScope(t *testing.T) {
 
 func TestTaskScope(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("MANDARIN_WORKSPACE", root)
 	a, b := filepath.Join(root, "app"), filepath.Join(root, "ui")
 	for _, p := range []string{a, b, filepath.Join(a, "nested")} {
 		if err := os.MkdirAll(filepath.Join(p, ".git"), 0700); err != nil {

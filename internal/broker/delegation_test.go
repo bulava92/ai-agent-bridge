@@ -1,6 +1,8 @@
 package broker
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -311,4 +313,61 @@ func TestConfiguredPaths(t *testing.T) {
 	if _, err := validateGrant(q); err == nil {
 		t.Fatal("production subdirectory accepted")
 	}
+}
+
+func TestLinkedTaskGrant(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("MANDARIN_WORKSPACE", ws)
+	t.Setenv("MANDARIN_PROD_ROOT", ws+"/production")
+	repo := ws + "/app"
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Env = []string{"HOME=" + ws, "GIT_CONFIG_NOSYSTEM=1", "PATH=" + os.Getenv("PATH")}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v %s", args[0], err, out)
+		}
+	}
+	git("init", "-q", repo)
+	git("-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "fixture")
+	a, b := ws+"/trees/app/first", ws+"/trees/app/second"
+	git("-C", repo, "worktree", "add", "--detach", a)
+	git("-C", repo, "worktree", "add", "--detach", b)
+	q := protocol.Request{Rights: protocol.TaskEdit, Text: "Edit the selected trees", Approval: "Edit the selected trees"}
+	grant := func(scope string, ok bool) {
+		t.Helper()
+		q.Scope = scope
+		if _, err := validateGrant(q); (err == nil) != ok {
+			t.Fatalf("scope %s: %v", scope, err)
+		}
+	}
+	grant(a+","+b, true)
+	grant(a, true)
+	for _, path := range []string{repo + "/a", b + "/a", a + "/.git/config", a + "/../second/a"} {
+		if validateTaskPaths(a, []string{path}) == nil {
+			t.Fatal("unexpected file", path)
+		}
+	}
+	if err := validateTaskPaths(a+","+b, []string{a + "/new", b + "/file"}); err != nil {
+		t.Fatal(err)
+	}
+	grant(ws+"/trees/app", false)
+	grant(a+","+a, false)
+	grant(a+","+ws+"/trees", false)
+	grant(repo+"/.git/worktrees/first", false)
+	if err := os.Symlink(a, ws+"/trees/alias"); err != nil {
+		t.Fatal(err)
+	}
+	grant(ws+"/trees/alias", false)
+	t.Setenv("MANDARIN_PROD_ROOT", repo)
+	grant(a, false)
+	t.Setenv("MANDARIN_PROD_ROOT", ws+"/production")
+	marker, err := os.ReadFile(b + "/.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a+"/.git", marker, 0600); err != nil {
+		t.Fatal(err)
+	}
+	grant(a, false)
 }
