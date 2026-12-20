@@ -191,7 +191,7 @@ func startDeepseek(id, title, text, delivery, model string) error {
 
 	// Only the public Mandarin commands used by the chat may run unattended.
 	args = append(args, "--allowedTools")
-	for _, op := range strings.Fields("inbox list health origin register send reply status read search result chat-status create preflight grants grant claim check finish archive restore share revoke cancel") {
+	for _, op := range strings.Fields("inbox list health origin register send reply status read search result chat-status create batch preflight grants grant claim check finish archive restore share revoke cancel") {
 		args = append(args, "Bash(/usr/local/bin/mandarin "+op+":*)")
 	}
 	args = append(args, "Bash(/usr/local/bin/mandarin room list)", "Bash(/usr/local/bin/mandarin room history:*)", "Bash(/usr/local/bin/mandarin room send:*)")

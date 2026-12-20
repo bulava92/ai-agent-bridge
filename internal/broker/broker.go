@@ -39,7 +39,7 @@ func openDB(path string) (*sql.DB, error) {
  state TEXT NOT NULL DEFAULT 'queued', ready INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS delivery_labels(id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, label TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS pending ON messages(state,ready);
- CREATE INDEX IF NOT EXISTS recent ON messages(created);` + grantSchema + completionSchema + grantResultSchema + roomSchema + modelSchema)
+ CREATE INDEX IF NOT EXISTS recent ON messages(created);` + grantSchema + completionSchema + grantResultSchema + roomSchema + modelSchema + batchSchema)
 	if err == nil {
 		err = migrateGrantNotices(db)
 	}
@@ -192,9 +192,21 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 	switch q.Action {
 	case "room-create", "room-list", "room-send", "room-history", "room-leave", "room-close":
 		return roomAction(tx, agent, q, now)
+	case "batch":
+		return batchStatus(tx, q.Chat, q.Key)
 	case "grants":
 		return listGrants(tx, q.Chat, now)
 	case "grant", "claim", "cancel", "check", "finish":
+		if q.Action == "cancel" && strings.HasPrefix(q.Target, "batch-") {
+			var key string
+			if tx.QueryRow("SELECT request_key FROM batches WHERE id=? AND owner=?", q.Target, q.Chat).Scan(&key) != nil {
+				return r, errors.New("no batch for this chat")
+			}
+			if e := cancelBatch(tx, q.Target); e != nil {
+				return r, e
+			}
+			return batchStatus(tx, q.Chat, key)
+		}
 		return grantAction(tx, q, now)
 	case "archive", "restore":
 		res, e := tx.Exec(`INSERT INTO visibility(id,archived)
@@ -259,7 +271,7 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 			}
 		}
 		var peer string
-		if e := tx.QueryRow("SELECT agent FROM directory WHERE id=? AND archived=0", m.To).Scan(&peer); e != nil || peer == agent {
+		if e := tx.QueryRow("SELECT agent FROM directory WHERE id=? AND archived=0", m.To).Scan(&peer); e != nil || (peer == agent && q.Action != "delegate" && !q.GrantNotice) {
 			return r, errors.New("select an active chat on the other platform")
 		}
 		// Suppress repeated sends even when a client retried after losing its response.

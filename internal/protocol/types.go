@@ -14,15 +14,17 @@ type ChatInfo struct {
 const TaskEdit = "task-edit"
 
 type Request struct {
-	ReportStart *int     `json:",omitempty"`
-	GrantNotice bool     `json:"-"`
-	Model       string   `json:",omitempty"`
-	Members     []string `json:",omitempty"`
-	To          string   `json:",omitempty"`
-	All         bool     `json:",omitempty"`
-	Parent      string   `json:",omitempty"`
-	Fingerprint string   `json:",omitempty"`
-	Paths       []string `json:",omitempty"`
+	Split       int        `json:",omitempty"`
+	Parts       []TaskPart `json:",omitempty"`
+	ReportStart *int       `json:",omitempty"`
+	GrantNotice bool       `json:"-"`
+	Model       string     `json:",omitempty"`
+	Members     []string   `json:",omitempty"`
+	To          string     `json:",omitempty"`
+	All         bool       `json:",omitempty"`
+	Parent      string     `json:",omitempty"`
+	Fingerprint string     `json:",omitempty"`
+	Paths       []string   `json:",omitempty"`
 	Rights      string
 	Scope       string
 	Approval    string
@@ -68,6 +70,7 @@ type Message struct {
 }
 
 type Response struct {
+	Batch         *Batch       `json:",omitempty"`
 	Rooms         []Room       `json:",omitempty"`
 	Room          *Room        `json:",omitempty"`
 	Post          *Post        `json:",omitempty"`
@@ -112,6 +115,8 @@ type View struct {
 // A grant is a receipt for one task, never a command to execute. Its authority
 // comes from the user's matching request, not the notification or its sender.
 type Grant struct {
+	BatchID  string `json:"batch_id,omitempty"`
+	ParentID string `json:"parent_id,omitempty"`
 	Allowed  bool   `json:"allowed,omitempty"`
 	Accepted bool   `json:"accepted,omitempty"`
 	ID       string `json:"id"`

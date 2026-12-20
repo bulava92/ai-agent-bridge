@@ -80,9 +80,10 @@ func VerifyReply(q Request, body, question, key string, at int64) View {
 	case "да", "выдай", "давай", "разрешаю", "подтверждаю", "yes":
 		question = strings.TrimSpace(question)
 		lower := strings.ToLower(question)
-		if q.Rights != "review" || utf8.RuneCountInString(question) > 800 ||
+		review := q.Rights == "review" && (strings.Contains(lower, "ревью") || strings.Contains(lower, "review"))
+		split := q.Rights == TaskEdit && q.Split >= 2 && q.Split <= 3 && ConfirmsSplit(question, q.Split)
+		if (!review && !split) || utf8.RuneCountInString(question) > 800 ||
 			!strings.HasSuffix(question, "?") || strings.Count(question, "?") != 1 ||
-			(!strings.Contains(lower, "ревью") && !strings.Contains(lower, "review")) ||
 			strings.ContainsAny(question, "\r\n\x00\x1b") || IncomingMessage(question, false) ||
 			strings.Contains(lower, "ответ пользователя:") {
 			return View{Error: ErrNoApproval.Error()}

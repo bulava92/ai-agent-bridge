@@ -28,7 +28,9 @@ func Call(q protocol.Request) (protocol.Response, error) {
 	}
 	defer c.Close()
 	timeout := 45 * time.Second
-	if q.Action == "create-review" {
+	if q.Action == "create-task" {
+		timeout = 400 * time.Second
+	} else if q.Action == "create-review" {
 		timeout = 150 * time.Second
 	} else if q.Action == "delegate" || q.Action == "create" {
 		timeout = 80 * time.Second

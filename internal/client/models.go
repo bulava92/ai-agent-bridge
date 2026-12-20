@@ -13,13 +13,24 @@ import (
 
 // Parse flags only before the reference UUID. The prompt is always literal.
 func CreateArgs(args []string, q *protocol.Request) ([]string, error) {
-	review := false
+	review, batch := false, false
 	rest := args[1:]
 	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
 		opt := rest[0]
 		rest = rest[1:]
 		switch {
-		case opt == "--review" && !review:
+		case opt == "--task-edit" && !review && !batch:
+			batch = true
+		case (opt == "--key" || opt == "--parent") && len(rest) > 0:
+			field := &q.Key
+			if opt == "--parent" {
+				field = &q.Parent
+			}
+			if *field != "" || rest[0] == "" || strings.HasPrefix(rest[0], "-") {
+				return nil, errors.New("invalid or duplicate batch option")
+			}
+			*field, rest = rest[0], rest[1:]
+		case opt == "--review" && !review && !batch:
 			review = true
 		case (opt == "--model" || strings.HasPrefix(opt, "--model=")) && q.Model == "":
 			value, inline := strings.CutPrefix(opt, "--model=")
@@ -33,6 +44,19 @@ func CreateArgs(args []string, q *protocol.Request) ([]string, error) {
 		default:
 			return nil, errors.New("unknown or duplicate create option")
 		}
+	}
+	if batch {
+		if q.Key == "" || (len(rest) != 7 && len(rest) != 10) || !protocol.UUID.MatchString(rest[0]) {
+			return nil, errors.New("usage: mandarin create --task-edit --key KEY [--parent GRANT_ID] [--model MODEL] UUID title scope task title scope task [title scope task] < approval")
+		}
+		q.Action, q.Target = "create-task", rest[0]
+		for i := 1; i < len(rest); i += 3 {
+			q.Parts = append(q.Parts, protocol.TaskPart{Title: rest[i], Scope: rest[i+1], Task: rest[i+2]})
+		}
+		return []string{q.Action}, nil
+	}
+	if q.Key != "" || q.Parent != "" {
+		return nil, errors.New("--key and --parent require --task-edit")
 	}
 	if review {
 		if len(rest) != 4 {

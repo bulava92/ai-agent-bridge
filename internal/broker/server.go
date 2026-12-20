@@ -50,6 +50,9 @@ func serveConn(c *net.UnixConn, db *sql.DB, agents map[uint32]string, p *pending
 	case "claim", "check":
 		c.SetDeadline(time.Now().Add(42 * time.Second))
 		r, err = p.checkScope(db, agent, q)
+	case "create-task":
+		c.SetDeadline(time.Now().Add(395 * time.Second))
+		r, err = p.createBatch(db, agent, q)
 	case "create-review":
 		c.SetDeadline(time.Now().Add(147 * time.Second))
 		r, err = p.delegate(db, agent, q)

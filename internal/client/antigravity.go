@@ -157,7 +157,7 @@ func agyView(q protocol.Request) protocol.View {
 	if q.Action == "create" || q.Action == "prepare-review" {
 		if q.Action == "prepare-review" {
 			// agentapi requires a prompt and returns the UUID only after starting.
-			q.Text = "[mandarin] Служебное открытие чата. Задание придёт отдельным сообщением через Mandarin. При уведомлении хука о версии воркера выполни штатный ensure. Не начинай ревью без проверки inbox, grant и claim. Не отправляй подтверждение."
+			q.Text = "[mandarin] Служебное открытие чата. Задание придёт отдельным сообщением через Mandarin. При уведомлении хука о версии воркера выполни штатный ensure. Не начинай работу без проверки inbox, grant и claim. Не отправляй подтверждение."
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 11*time.Second)
 		defer cancel()

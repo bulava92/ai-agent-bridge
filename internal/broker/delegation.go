@@ -122,6 +122,15 @@ func validateGrant(q protocol.Request) ([]string, error) {
 // Have the source worker check its own client's records. Never accept a
 // caller-supplied instruction ID, or return other chat content to the broker.
 func (p *pending) delegate(db *sql.DB, agent string, q protocol.Request) (protocol.Response, error) {
+	if q.Action != "preflight" {
+		var helper bool
+		if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM batch_children c JOIN creations a ON a.id=c.creation WHERE a.child=?)", q.Chat).Scan(&helper); err != nil {
+			return protocol.Response{}, err
+		}
+		if helper {
+			return protocol.Response{}, errors.New("helper cannot delegate")
+		}
+	}
 	if q.Action == "create-review" && (q.Rights != "review" || !strings.HasPrefix(q.Scope, protocol.Workspace()+"/")) {
 		return protocol.Response{}, errors.New("new chats only support review within the workspace")
 	}
@@ -234,6 +243,11 @@ func grantAction(tx *sql.Tx, q protocol.Request, now int64) (protocol.Response, 
 	if g.State == "active" {
 		g.Expires = 0
 	}
+	if g.Rights == protocol.TaskEdit {
+		if e := taskGuard(tx, q, &g, now); e != nil {
+			return protocol.Response{}, e
+		}
+	}
 	if q.Action == "grant" {
 		return protocol.Response{Grant: &g}, nil
 	}
@@ -304,7 +318,7 @@ func grantAction(tx *sql.Tx, q protocol.Request, now int64) (protocol.Response, 
 		}
 	}
 	if q.Action == "cancel" {
-		if _, err = tx.Exec("UPDATE messages SET state='expired' WHERE id=? AND state='queued'", g.ID); err != nil {
+		if _, err = tx.Exec("UPDATE messages SET state='expired' WHERE id=? AND state IN ('queued','leased')", g.ID); err != nil {
 			return protocol.Response{}, err
 		}
 	}
