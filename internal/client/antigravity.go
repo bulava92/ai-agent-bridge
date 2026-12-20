@@ -148,6 +148,12 @@ func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View 
 }
 
 func agyView(q protocol.Request) protocol.View {
+	if q.Action == "check-model" {
+		if !agyModelAvailable(context.Background(), os.Getenv("MANDARIN_AGY_BIN"), q.Model) {
+			return protocol.View{Error: "Antigravity model unavailable or catalog inaccessible"}
+		}
+		return protocol.View{Model: q.Model}
+	}
 	if q.Action == "create" || q.Action == "prepare-review" {
 		if q.Action == "prepare-review" {
 			// agentapi requires a prompt and returns the UUID only after starting.
@@ -158,9 +164,6 @@ func agyView(q protocol.Request) protocol.View {
 		bin := os.Getenv("MANDARIN_AGY_BIN")
 		args := []string{"agentapi", "new-conversation", "--title=" + q.Title}
 		if q.Model != "" {
-			if !agyModelAvailable(ctx, bin, q.Model) {
-				return protocol.View{Error: "Antigravity model unavailable or catalog inaccessible"}
-			}
 			args = append(args, "--model="+q.Model)
 		}
 		data, err := exec.CommandContext(ctx, bin, append(args, q.Text)...).Output()

@@ -296,6 +296,6 @@ func expire(db *sql.DB, now time.Time) error {
 	if _, err = db.Exec("DELETE FROM room_posts WHERE created<=?", now.Unix()-7*86400); err != nil {
 		return err
 	}
-	_, err = db.Exec("DELETE FROM rooms WHERE closed=1 AND NOT EXISTS(SELECT 1 FROM room_posts WHERE room_id=rooms.id)")
+	_, err = db.Exec("DELETE FROM rooms WHERE closed=1 AND created<=? AND NOT EXISTS(SELECT 1 FROM room_posts WHERE room_id=rooms.id)", now.Unix()-600)
 	return err
 }

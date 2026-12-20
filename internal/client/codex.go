@@ -156,12 +156,15 @@ func codexView(q protocol.Request) protocol.View {
 	}
 	defer ws.Close()
 	var out struct{ Thread thread }
+	if q.Action == "check-model" {
+		if !codexModelAvailable(ws, q.Model) {
+			return protocol.View{Error: "Codex model unavailable"}
+		}
+		return protocol.View{Model: q.Model}
+	}
 	if q.Action == "create" || q.Action == "prepare-review" {
 		params := map[string]any{"cwd": os.Getenv("MANDARIN_WORKSPACE"), "ephemeral": false}
 		if q.Model != "" {
-			if !codexModelAvailable(ws, q.Model) {
-				return protocol.View{Error: "Codex model unavailable"}
-			}
 			params["model"] = q.Model
 		}
 		if rpc(ws, "thread/start", params, &out) != nil || !protocol.UUID.MatchString(out.Thread.ID) {

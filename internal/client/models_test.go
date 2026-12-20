@@ -46,20 +46,26 @@ func TestCreateAndRoomFlags(t *testing.T) {
 func TestAGYModel(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "agy")
 	if err := os.WriteFile(bin, []byte(`#!/bin/sh
-if [ "$1" = models ]; then echo "example-model-1"; exit; fi
+if [ "$1" = models ]; then printf "Fetching available models...\nID\tName\nexample-model-1\tExample 5.5 (Low)\nother-id  Other\n"; exit; fi
 [ "$3" = "--title=test" ] && [ "$4" = "--model=example-model-1" ] || exit 1
 echo '{"response":{"newConversation":{"conversationId":"11111111-1111-4111-8111-111111111111"}}}'
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("MANDARIN_AGY_BIN", bin)
+	for _, id := range []string{"example-model", "5.5", "Low", "ID", "Fetching"} {
+		if v := agyView(protocol.Request{Action: "check-model", Model: id}); !strings.Contains(v.Error, "unavailable") {
+			t.Fatal(id, v)
+		}
+	}
+	for _, id := range []string{"example-model-1", "other-id"} {
+		if v := agyView(protocol.Request{Action: "check-model", Model: id}); v.Model != id {
+			t.Fatal(id, v)
+		}
+	}
 	for _, action := range []string{"create", "prepare-review"} {
 		q := protocol.Request{Action: action, Title: "test", Model: "example-model-1"}
 		if v := agyView(q); v.Error != "" || v.ID == "" {
-			t.Fatal(v)
-		}
-		q.Model = "example-model"
-		if v := agyView(q); !strings.Contains(v.Error, "unavailable") {
 			t.Fatal(v)
 		}
 	}
@@ -111,10 +117,13 @@ func TestCodexModel(t *testing.T) {
 	})}
 	go srv.Serve(listener)
 	defer srv.Close()
+	if v := codexView(protocol.Request{Action: "check-model", Model: "example-model"}); v.Model != "example-model" {
+		t.Fatal(v)
+	}
 	if v := codexView(protocol.Request{Action: "prepare-review", Model: "example-model"}); v.ID != ownerID {
 		t.Fatal(v)
 	}
-	if v := codexView(protocol.Request{Action: "create", Model: "unknown"}); !strings.Contains(v.Error, "unavailable") {
+	if v := codexView(protocol.Request{Action: "check-model", Model: "unknown"}); !strings.Contains(v.Error, "unavailable") {
 		t.Fatal(v)
 	}
 }

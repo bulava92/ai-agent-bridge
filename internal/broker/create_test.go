@@ -30,18 +30,28 @@ func TestCreateReview(t *testing.T) {
 		q.Rights = "review"
 		q.Model = "review-model"
 		proof := protocol.View{ID: ownerID, Instruction: "turn", At: now, Question: "Разрешаешь ревью?"}
-		run := func(response protocol.View) (protocol.Response, error) {
+		run := func(response protocol.View, rejectModel bool) (protocol.Response, error) {
 			t.Helper()
 			done := make(chan struct{})
 			var r protocol.Response
 			var failure error
 			go func() { defer close(done); r, failure = p.delegate(db, sender, q) }()
-			for _, step := range []struct {
+			type exchange struct {
 				who, action string
 				answer      protocol.View
-			}{
-				{sender, "verify", proof}, {peer, "preflight", protocol.View{ID: targetID}}, {peer, "prepare-review", response},
-			} {
+			}
+			steps := []exchange{{sender, "verify", proof}, {peer, "preflight", protocol.View{ID: targetID}}}
+			if peer != protocol.DeepSeek {
+				model := protocol.View{Model: q.Model}
+				if rejectModel {
+					model = protocol.View{Error: "model unavailable"}
+				}
+				steps = append(steps, exchange{peer, "check-model", model})
+			}
+			if !rejectModel {
+				steps = append(steps, exchange{peer, "prepare-review", response})
+			}
+			for _, step := range steps {
 				var job *protocol.Request
 				for until := time.Now().Add(2 * time.Second); job == nil && time.Now().Before(until); {
 					job = p.poll(step.who, step.who)
@@ -71,7 +81,16 @@ func TestCreateReview(t *testing.T) {
 			<-done
 			return r, failure
 		}
-		if _, err := run(protocol.View{Error: "adapter timeout"}); err == nil {
+		if peer != protocol.DeepSeek {
+			if _, err := run(protocol.View{}, true); err == nil || err.Error() != "model unavailable" {
+				t.Fatal("expected catalog refusal", err)
+			}
+			var reserved int
+			if err := db.QueryRow("SELECT (SELECT count(*) FROM issued)+(SELECT count(*) FROM creations)").Scan(&reserved); err != nil || reserved != 0 {
+				t.Fatal("model check consumed approval", reserved, err)
+			}
+		}
+		if _, err := run(protocol.View{Error: "adapter timeout"}, false); err == nil {
 			t.Fatal("failed creation accepted")
 		}
 		if _, err := issue(db, sender, q, []string{"review"}, proof, now); err == nil || !strings.Contains(err.Error(), "already issued") {
@@ -81,7 +100,7 @@ func TestCreateReview(t *testing.T) {
 			t.Fatal(err)
 		}
 		proof.Instruction = "next"
-		r, err := run(protocol.View{ID: child})
+		r, err := run(protocol.View{ID: child}, false)
 		if err != nil || r.View.ID != child || r.View.GrantID == "" {
 			t.Fatal(r.View, err)
 		}

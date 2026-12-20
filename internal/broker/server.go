@@ -51,14 +51,17 @@ func serveConn(c *net.UnixConn, db *sql.DB, agents map[uint32]string, p *pending
 		c.SetDeadline(time.Now().Add(42 * time.Second))
 		r, err = p.checkScope(db, agent, q)
 	case "create-review":
-		c.SetDeadline(time.Now().Add(112 * time.Second))
+		c.SetDeadline(time.Now().Add(147 * time.Second))
 		r, err = p.delegate(db, agent, q)
 	case "preflight", "delegate":
 		c.SetDeadline(time.Now().Add(77 * time.Second))
 		r, err = p.delegate(db, agent, q)
 	case "complete":
 		err = p.complete(agent, q)
-	case "share", "revoke", "create", "chat-status", "read", "search", "result":
+	case "create":
+		c.SetDeadline(time.Now().Add(77 * time.Second))
+		r, err = p.query(db, agent, q)
+	case "share", "revoke", "chat-status", "read", "search", "result":
 		c.SetDeadline(time.Now().Add(42 * time.Second))
 		r, err = p.query(db, agent, q)
 	case "take":

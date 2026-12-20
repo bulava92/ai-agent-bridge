@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os/exec"
-	"regexp"
 	"strings"
 	"time"
 
@@ -45,8 +44,6 @@ func CreateArgs(args []string, q *protocol.Request) ([]string, error) {
 	return append([]string{"create"}, rest...), nil
 }
 
-var modelToken = regexp.MustCompile(`[A-Za-z0-9._:-]+`)
-
 func agyModelAvailable(ctx context.Context, bin, id string) bool {
 	if !protocol.ModelID.MatchString(id) {
 		return false
@@ -56,14 +53,20 @@ func agyModelAvailable(ctx context.Context, bin, id string) bool {
 		return true
 	}
 	// agentapi silently substitutes flash on an unknown ID.
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	data, err := exec.CommandContext(ctx, bin, "models").Output()
 	if err != nil {
 		return false
 	}
-	for _, token := range modelToken.FindAllString(string(data), -1) {
-		if token == id && strings.ContainsAny(id, "-._:") {
+	// The remaining columns contain display names and version numbers.
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		key, _, row := strings.Cut(line, "\t")
+		if !row {
+			key, _, row = strings.Cut(line, "  ")
+		}
+		if row && strings.TrimSpace(key) == id && !strings.EqualFold(id, "ID") {
 			return true
 		}
 	}

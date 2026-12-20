@@ -45,6 +45,15 @@ func roomAction(tx *sql.Tx, agent string, q protocol.Request, now int64) (r prot
 		if len(q.Members) < 1 || len(q.Members) > 5 || q.Title == "" || utf8.RuneCountInString(q.Title) > 48 || protocol.CleanTitle(q.Title) != q.Title {
 			return r, errors.New("expected a room name (1–48) and 1–5 other active chats")
 		}
+		var next int64
+		if err = tx.QueryRow(`SELECT coalesce((SELECT created+600 FROM rooms WHERE creator=? AND created>?
+ ORDER BY created DESC LIMIT 1 OFFSET 4),0)`, q.Chat, now-600).Scan(&next); err != nil {
+			return r, err
+		}
+		if next > now {
+			r.RetryAfter = next - now
+			return r, nil
+		}
 		q.Target = "room-" + rand.Text()[:16]
 		if _, err = tx.Exec("INSERT INTO rooms(id,name,creator,created) VALUES(?,?,?,?)", q.Target, q.Title, q.Chat, now); err != nil {
 			return r, err

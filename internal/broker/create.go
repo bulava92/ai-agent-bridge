@@ -25,6 +25,17 @@ func (p *pending) create(db *sql.DB, agent, remote string, q protocol.Request, p
 		return r, errors.New("invalid model ID")
 	}
 	project := q.Project
+	// No creation can start during this read-only check. Only reserve the
+	// user's one-shot review after the remote catalog accepts the model.
+	if q.Model != "" && remote != protocol.DeepSeek {
+		checked, err := p.ask(remote, protocol.Request{Action: "check-model", Project: project, Target: q.Target, Chat: q.Chat, Model: q.Model})
+		if err != nil {
+			return r, err
+		}
+		if checked.Model != q.Model {
+			return r, errors.New("unconfirmed model")
+		}
+	}
 	// Reserve before dispatch, including on ambiguous delivery. A child can't
 	// recursively create additional chats.
 	now := time.Now().Unix()

@@ -198,3 +198,22 @@ func TestRoomPagesAndDepth(t *testing.T) {
 		t.Fatal("page two")
 	}
 }
+
+func TestRoomCreationBudget(t *testing.T) {
+	f := newRoomTest(t)
+	q := protocol.Request{Action: "room-create", Members: []string{targetID}, Title: "short-lived"}
+	for range 4 {
+		room := f.run(ownerID, q).Room
+		f.run(ownerID, protocol.Request{Action: "room-close", Target: room.ID})
+	}
+	if err := expire(f.db, time.Unix(f.now+1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if f.run(ownerID, q).RetryAfter != 600 {
+		t.Fatal("room creation limit")
+	}
+	f.now += 600
+	if f.run(ownerID, q).Room == nil {
+		t.Fatal("stale creation limit")
+	}
+}
