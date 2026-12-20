@@ -14,6 +14,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -33,6 +34,7 @@ from common import (
     resolve_agy_bin,
     sanitize_error,
     save_json_atomic,
+    sender_database,
     utc_now,
     worker_paths,
 )
@@ -104,8 +106,6 @@ def deliver_message(agy_bin: str, msg: dict[str, Any]) -> tuple[bool, str, bool]
     try:
         proc = subprocess.run(
             [agy_bin, "agentapi", "send-message", f"--title={title}", recipient, body],
-            # Native self-notification. The launch chat is never a reply address.
-            env={**os.environ, "ANTIGRAVITY_CONVERSATION_ID": recipient},
             capture_output=True,
             text=True,
             timeout=30.0,
@@ -177,6 +177,9 @@ def main() -> int:
         "started_at": utc_now(),
         "healthz_ok_at_start": health_ok,
     }
+    sender_db = sender_database()
+    if sender_db:
+        meta["sender_db"] = str(sender_db)
     save_json_atomic(paths["meta"], meta, mode=0o600)
 
     stop_state = {"stop": False}
@@ -283,6 +286,14 @@ def main() -> int:
                     fail_ok=(fail_rc == 0),
                     fail_err=sanitize_error(fail_err or fail_out) if fail_rc != 0 else None,
                 )
+                # Keep serving control requests (including new-conversation).
+                # The next authorized chat can rebind via ensure.py. Only the
+                # broker retries the original ID, never a second local send.
+                if not meta.get("sender_missing") and re.search(
+                    r"\bsender conversation [^\w\s]?[0-9a-f-]{36}[^\w\s]? not found\b", detail, re.I
+                ):
+                    meta["sender_missing"] = True
+                    save_json_atomic(paths["meta"], meta)
                 if maybe_stale:
                     ok_hz, cur_inst = check_ls_healthz(ls_address)
                     if not ok_hz or (instance_id and cur_inst and cur_inst != instance_id):

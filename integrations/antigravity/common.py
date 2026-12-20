@@ -61,14 +61,29 @@ def worker_paths(project: str, state_dir: Path | None = None) -> dict[str, Path]
     }
 
 
-def resolve_agy_bin() -> str | None:
+def agy_setting(key: str) -> str | None:
     config = Path(os.environ.get("MANDARIN_CONFIG") or "/etc/mandarin/mandarin.env")
     with config.open(encoding="utf-8") as stream:
         for line in stream:
             name, _, path = line.strip().partition("=")
-            if name == "MANDARIN_AGY_BIN" and os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.X_OK):
+            if name == key and os.path.isabs(path):
                 return path
     return None
+
+
+def resolve_agy_bin() -> str | None:
+    path = agy_setting("MANDARIN_AGY_BIN")
+    return path if path and os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+
+def sender_database() -> Path | None:
+    """Track only a conversation file we actually saw when the worker started."""
+    sender = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", sender):
+        return None
+    home = Path(agy_setting("MANDARIN_AGY_HOME") or Path.home() / ".gemini/antigravity")
+    db = home / "conversations" / f"{sender}.db"
+    return db if db.is_file() else None
 
 
 def sanitize_error(text: str, limit: int = 240) -> str:
@@ -151,6 +166,10 @@ def inspect_worker(project: str, state_dir: Path | None = None) -> tuple[bool, s
         return False, "missing_meta", None
     if meta.get("worker_mtime_ns") != Path(__file__).with_name("worker.py").stat().st_mtime_ns:
         return False, "worker_updated", meta
+    # Hub health alone cannot tell us if the worker still has a live sender.
+    db = meta.get("sender_db")
+    if meta.get("sender_missing") or (db and not Path(db).is_file()):
+        return False, "sender_missing", meta
     ls_address = str(meta.get("ls_address") or "")
     expected_instance = meta.get("instance_id")
     ok, current_instance = check_ls_healthz(ls_address)
