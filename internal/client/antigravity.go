@@ -73,6 +73,7 @@ func agyTitles(home string, ids []string) map[string]*protocol.ChatInfo {
 func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View {
 	dec := json.NewDecoder(bufio.NewReader(r))
 	var entries []protocol.Entry
+	var question string
 	watchGrant := q.Action == "watch" && q.Key != ""
 	for {
 		var step struct {
@@ -88,14 +89,22 @@ func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View 
 		if err != nil {
 			return protocol.View{Error: "transcript unavailable"}
 		}
-		if q.Action == "verify" {
+		if q.Action == "verify" && step.Type != "USER_INPUT" {
+			question = ""
 			if step.Type == "SYSTEM_MESSAGE" && protocol.IncomingMessage(step.Content, true) {
 				v = protocol.View{Error: protocol.ErrNoApproval.Error()}
 			}
-			if step.Type != "USER_INPUT" {
+			if step.Type == "PLANNER_RESPONSE" && step.Source == "MODEL" && step.Status == "DONE" && len(step.ToolCalls) == 0 {
+				question = step.Content
+			}
+			continue
+		}
+		if q.Action == "verify" {
+			v = protocol.View{Error: protocol.ErrNoApproval.Error()}
+			if step.Source != "USER_EXPLICIT" {
+				question = ""
 				continue
 			}
-			v = protocol.View{Error: protocol.ErrNoApproval.Error()}
 		}
 		// Bridge inputs do not advance the visible cursor. Chain their identities
 		// so even two identical messages with no answer between them differ.
@@ -110,8 +119,9 @@ func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View 
 			if q.Action == "verify" {
 				at, e := time.Parse(time.RFC3339, step.CreatedAt)
 				if ok && closed && e == nil {
-					v = protocol.VerifyText(q, body, fmt.Sprintf("%d/%s", step.Index, step.CreatedAt), at.Unix())
+					v = protocol.VerifyReply(q, body, question, fmt.Sprintf("%d/%s", step.Index, step.CreatedAt), at.Unix())
 				}
+				question = ""
 				continue
 			}
 			if ok && closed {
@@ -138,7 +148,11 @@ func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View 
 }
 
 func agyView(q protocol.Request) protocol.View {
-	if q.Action == "create" {
+	if q.Action == "create" || q.Action == "prepare-review" {
+		if q.Action == "prepare-review" {
+			// agentapi requires a prompt and returns the UUID only after starting.
+			q.Text = "[mandarin] Служебное открытие чата. Задание придёт отдельным сообщением через Mandarin. При уведомлении хука о версии воркера выполни штатный ensure. Не начинай ревью без проверки inbox, grant и claim. Не отправляй подтверждение."
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 11*time.Second)
 		defer cancel()
 		data, err := exec.CommandContext(ctx, os.Getenv("MANDARIN_AGY_BIN"), "agentapi", "new-conversation", "--title="+q.Title, q.Text).Output()

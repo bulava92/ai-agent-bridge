@@ -18,11 +18,14 @@ CREATE TABLE IF NOT EXISTS grants(
  id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
  rights TEXT NOT NULL, scope TEXT NOT NULL, task TEXT NOT NULL, approval TEXT NOT NULL,
  expires INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending');
+CREATE TABLE IF NOT EXISTS review_starts(
+ grant_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE, title TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS issued(
  sender TEXT, instruction TEXT, right_name TEXT, grant_id TEXT REFERENCES grants(id) ON DELETE CASCADE,
  PRIMARY KEY(sender,instruction,right_name));`
 
 const grantWindow = 1800
+const oneShotPrefix = "Поручение на одну попытку. "
 
 // A sensitive operation must be a full line or an explicitly quoted
 // instruction. A word cut from the middle of an approval is insufficient.
@@ -97,7 +100,14 @@ func validateGrant(q protocol.Request) ([]string, error) {
 	if protocol.ProtectedPath(q.Scope) && !slices.Contains(rights, "prod") {
 		return nil, errors.New("missing prod right")
 	}
-	if strings.TrimSpace(q.Text) != q.Text || q.Text == "" || utf8.RuneCountInString(q.Text) > 1600 || strings.ContainsAny(q.Text, "\r\n\x00\x1b") {
+	if q.Rights == "review" {
+		if utf8.RuneCountInString(oneShotPrefix+q.Text) > 4000 {
+			return nil, errors.New("review exceeds 4000 characters including the grant prefix")
+		}
+	} else if utf8.RuneCountInString(q.Text) > 1600 || strings.Contains(q.Text, "\n") {
+		return nil, errors.New("expected a single-line task of at most 1600 characters")
+	}
+	if strings.TrimSpace(q.Text) != q.Text || q.Text == "" || strings.ContainsAny(q.Text, "\r\x00\x1b") {
 		return nil, errors.New("expected one precise task")
 	}
 	if q.Action == "preflight" {
@@ -112,6 +122,9 @@ func validateGrant(q protocol.Request) ([]string, error) {
 // Have the source worker check its own client's records. Never accept a
 // caller-supplied instruction ID, or return other chat content to the broker.
 func (p *pending) delegate(db *sql.DB, agent string, q protocol.Request) (protocol.Response, error) {
+	if q.Action == "create-review" && (q.Rights != "review" || !strings.HasPrefix(q.Scope, protocol.Workspace()+"/")) {
+		return protocol.Response{}, errors.New("new chats only support review within the workspace")
+	}
 	rights, err := validateGrant(q)
 	if err != nil {
 		return protocol.Response{}, err
@@ -134,12 +147,22 @@ func (p *pending) delegate(db *sql.DB, agent string, q protocol.Request) (protoc
 	if _, err = p.preflight(peer, targetProject, q); err != nil {
 		return protocol.Response{}, err
 	}
+	if proof.Question != "" && q.Rights == "review" {
+		q.Approval = "Вопрос агента: " + proof.Question + "\nОтвет пользователя: " + q.Approval
+	}
+	if q.Action == "create-review" {
+		if !validProof(q, proof, time.Now().Unix()) {
+			return protocol.Response{}, protocol.ErrNoApproval
+		}
+		q.Project = targetProject
+		return p.create(db, agent, peer, q, &proof)
+	}
 	return issue(db, agent, q, rights, proof, time.Now().Unix())
 }
 
 func issue(db *sql.DB, agent string, q protocol.Request, rights []string, proof protocol.View, now int64) (protocol.Response, error) {
 	var r protocol.Response
-	if proof.Error != "" || proof.ID != q.Chat || proof.Instruction == "" || proof.At > now+5 || proof.At+grantWindow <= now {
+	if !validProof(q, proof, now) {
 		return r, protocol.ErrNoApproval
 	}
 	tx, err := db.Begin()
@@ -147,13 +170,44 @@ func issue(db *sql.DB, agent string, q protocol.Request, rights []string, proof 
 		return r, err
 	}
 	defer tx.Rollback()
+	r, err = enqueueGrant(tx, agent, q, rights, proof, now)
+	if err != nil {
+		return r, err
+	}
+	for _, right := range rights {
+		if right == protocol.TaskEdit {
+			right = "edit"
+		}
+		if err = reserveRight(tx, q.Chat, proof.Instruction, right, r.Message.ID); err != nil {
+			return r, err
+		}
+	}
+	return r, tx.Commit()
+}
+
+func validProof(q protocol.Request, proof protocol.View, now int64) bool {
+	return proof.Error == "" && proof.ID == q.Chat && proof.Instruction != "" && proof.At <= now+5 && proof.At+grantWindow > now
+}
+
+func reserveRight(tx *sql.Tx, chat, instruction, right string, id any) error {
+	res, err := tx.Exec("INSERT OR IGNORE INTO issued VALUES(?,?,?,?)", chat, instruction, right, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errors.New("right already issued for this instruction")
+	}
+	return nil
+}
+
+func enqueueGrant(tx *sql.Tx, agent string, q protocol.Request, rights []string, proof protocol.View, now int64) (protocol.Response, error) {
 	// An ordinary send must never be promoted to a grant, even on a retry.
-	prefix := "Поручение на одну попытку. "
+	prefix := oneShotPrefix
 	if q.Rights == protocol.TaskEdit {
 		prefix = "Поручение на всю задачу на DEV. "
 	}
 	notification := protocol.Request{Action: "delegate", Chat: q.Chat, Target: q.Target, Text: prefix + q.Text}
-	r, err = route(tx, agent, notification, now)
+	r, err := route(tx, agent, notification, now)
 	if err != nil {
 		return protocol.Response{}, err
 	}
@@ -162,20 +216,7 @@ func issue(db *sql.DB, agent string, q protocol.Request, rights []string, proof 
 	if err != nil {
 		return protocol.Response{}, err
 	}
-	for _, right := range rights {
-		// One instruction cannot fund both a one-shot and a task edit.
-		if right == protocol.TaskEdit {
-			right = "edit"
-		}
-		res, e := tx.Exec("INSERT OR IGNORE INTO issued VALUES(?,?,?,?)", q.Chat, proof.Instruction, right, id)
-		if e != nil {
-			return protocol.Response{}, e
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return protocol.Response{}, errors.New("right already issued for this instruction")
-		}
-	}
-	return r, tx.Commit()
+	return r, nil
 }
 
 func grantAction(tx *sql.Tx, q protocol.Request, now int64) (protocol.Response, error) {

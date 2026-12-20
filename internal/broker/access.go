@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"mandarin/internal/protocol"
 )
@@ -110,59 +109,7 @@ func (p *pending) query(db *sql.DB, agent string, q protocol.Request) (protocol.
 		_, err = db.Exec("INSERT OR IGNORE INTO history_blocks VALUES(?,?)", q.Chat, q.Target)
 		return r, err
 	case "create":
-		if strings.TrimSpace(q.Title) == "" || utf8.RuneCountInString(q.Title) > 100 || strings.ContainsAny(q.Title, "\r\n\x00\x1b") || strings.TrimSpace(q.Text) == "" || utf8.RuneCountInString(q.Text) > 4000 || strings.ContainsAny(q.Text, "\x00\x1b") {
-			return r, errors.New("expected title (1–100) and prompt (1–4000)")
-		}
-		var senderTitle string
-		if err := db.QueryRow("SELECT coalesce((SELECT title FROM titles WHERE id=?),'')", q.Chat).Scan(&senderTitle); err != nil {
-			return r, err
-		}
-		// Reserve before dispatch, including on ambiguous delivery. A child can't
-		// recursively create additional chats.
-		now := time.Now().Unix()
-		res, e := db.Exec(`INSERT INTO creations(sender,created)
-  SELECT ?,? WHERE (SELECT count(*) FROM creations WHERE created>?)<5
-  AND NOT EXISTS (SELECT 1 FROM creations WHERE (sender=? AND created>?) OR child=?)`, q.Chat, now, now-600, q.Chat, now-30, q.Chat)
-		if e != nil {
-			return r, e
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return r, errors.New("creation rate limit or nested creation denied")
-		}
-		key, _ := res.LastInsertId()
-		// Only the broker knows the sender from peer credentials. The target
-		// adapter cannot infer which of the other platforms requested the chat.
-		q.Text = protocol.MessageBody(protocol.MessageLabel(agent, senderTitle), q.Text)
-		v, e := p.ask(remote, q)
-		if e != nil {
-			return r, e
-		}
-		if !protocol.UUID.MatchString(v.ID) || v.ID == q.Target {
-			return r, errors.New("invalid created chat ID")
-		}
-		tx, e := db.Begin()
-		if e != nil {
-			return r, e
-		}
-		defer tx.Rollback()
-		_, e = route(tx, remote, protocol.Request{Action: "register", Chat: v.ID, Text: q.Title, Project: project}, now)
-		if e != nil {
-			return r, e
-		}
-		// The first reply may arrive before the client's next title refresh.
-		if _, e = tx.Exec("INSERT INTO titles(id,title) VALUES(?,?) ON CONFLICT(id) DO NOTHING", v.ID, protocol.CleanTitle(q.Title)); e != nil {
-			return r, e
-		}
-		if _, e = tx.Exec("UPDATE creations SET child=? WHERE id=?", v.ID, key); e != nil {
-			return r, e
-		}
-		if v.State != "turn_failed" {
-			if _, e = tx.Exec("INSERT INTO completions(child,title,ready) VALUES(?,?,?)", v.ID, protocol.CleanTitle(q.Title), now); e != nil {
-				return r, e
-			}
-		}
-		r.View = &v
-		return r, tx.Commit()
+		return p.create(db, agent, remote, q, nil)
 	case "chat-status":
 	case "read", "search", "result":
 		if !readable(db, q.Target, q.Chat) {

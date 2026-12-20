@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 func CleanTitle(title string) string {
@@ -66,4 +67,27 @@ func VerifyText(q Request, body, key string, at int64) View {
 		return View{Error: ErrNoApproval.Error()}
 	}
 	return View{ID: q.Chat, Instruction: key, At: at}
+}
+
+// VerifyReply takes the preceding question only from the local transcript.
+// The same user input retains its original identity for one-shot accounting.
+func VerifyReply(q Request, body, question, key string, at int64) View {
+	v := VerifyText(q, body, key, at)
+	if v.Error != "" {
+		return v
+	}
+	switch strings.ToLower(strings.Trim(strings.TrimSpace(body), " .,!🍊")) {
+	case "да", "выдай", "давай", "разрешаю", "подтверждаю", "yes":
+		question = strings.TrimSpace(question)
+		lower := strings.ToLower(question)
+		if q.Rights != "review" || utf8.RuneCountInString(question) > 800 ||
+			!strings.HasSuffix(question, "?") || strings.Count(question, "?") != 1 ||
+			(!strings.Contains(lower, "ревью") && !strings.Contains(lower, "review")) ||
+			strings.ContainsAny(question, "\r\n\x00\x1b") || IncomingMessage(question, false) ||
+			strings.Contains(lower, "ответ пользователя:") {
+			return View{Error: ErrNoApproval.Error()}
+		}
+		v.Question = question
+	}
+	return v
 }

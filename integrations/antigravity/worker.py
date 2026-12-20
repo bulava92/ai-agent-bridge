@@ -104,6 +104,8 @@ def deliver_message(agy_bin: str, msg: dict[str, Any]) -> tuple[bool, str, bool]
     try:
         proc = subprocess.run(
             [agy_bin, "agentapi", "send-message", f"--title={title}", recipient, body],
+            # Native self-notification. The launch chat is never a reply address.
+            env={**os.environ, "ANTIGRAVITY_CONVERSATION_ID": recipient},
             capture_output=True,
             text=True,
             timeout=30.0,
@@ -167,6 +169,7 @@ def main() -> int:
     health_ok, instance_id = check_ls_healthz(ls_address)
     meta = {
         "pid": os.getpid(),
+        "worker_mtime_ns": Path(__file__).stat().st_mtime_ns,
         "project": project,
         "ls_address": ls_address,
         "instance_id": instance_id,

@@ -164,3 +164,48 @@ func TestTaskScope(t *testing.T) {
 		t.Fatal("accepted non-repository")
 	}
 }
+
+func TestReviewReply(t *testing.T) {
+	const question = "Передать ревью в новый чат?"
+	q := protocol.Request{Action: "verify", Chat: ownerID, Rights: "review", Approval: "выдай"}
+	var th thread
+	if err := json.Unmarshal([]byte(`{"turns":[{"status":"completed","items":[{"type":"agentMessage","phase":"final_answer","text":"Передать ревью в новый чат?"}]},{"id":"turn","startedAt":100,"items":[{"type":"userMessage","content":[{"type":"text","text":"выдай"}]}]}]}`), &th); err != nil {
+		t.Fatal(err)
+	}
+	th.ID = ownerID
+	const agyQ = `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"Передать ревью в новый чат?"}`
+	const agyA = `{"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-01-01T00:00:00Z","content":"<USER_REQUEST>выдай</USER_REQUEST>"}`
+	const notice = `{"type":"SYSTEM_MESSAGE","content":"[Message] 🍊 от Codex\\nОтвет готов"}`
+	const dsQ = `{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":"Передать ревью в новый чат?"}}`
+	const dsA = `{"type":"user","uuid":"u1","timestamp":"2026-01-01T00:00:00Z","entrypoint":"cli","message":{"role":"user","content":"выдай"}}`
+	const auto = `{"type":"user","entrypoint":"sdk-cli","message":{"role":"user","content":"🍊 от Codex\\nОтвет готов"}}`
+	agy := func(s string) protocol.View { return agyHistory(strings.NewReader(s), q, protocol.View{ID: ownerID}) }
+	ds := func(s string) protocol.View {
+		return deepseekHistory(strings.NewReader(s), q, protocol.View{ID: ownerID})
+	}
+	all := func() []protocol.View { return []protocol.View{th.verify(q), agy(agyQ + agyA), ds(dsQ + dsA)} }
+	for i, v := range all() {
+		if v.Question != question || v.Instruction == "" {
+			t.Fatal(i, v)
+		}
+	}
+	for _, v := range []protocol.View{agy(agyQ + notice + agyA), agy(agyQ + agyA + notice), ds(dsQ + auto + dsA), ds(dsQ + dsA + auto)} {
+		if v.Instruction != "" {
+			t.Fatal("notification did not break consent")
+		}
+	}
+	for _, bad := range []string{"", "Ревью? Или push?", "Продолжить?", strings.Repeat("я", 801) + question, "ревью\nда?"} {
+		if protocol.VerifyReply(q, "выдай", bad, "turn", 100).Instruction != "" {
+			t.Fatal("ambiguous question")
+		}
+	}
+	q.Rights = "edit"
+	for _, v := range all() {
+		if v.Instruction != "" {
+			t.Fatal("review expanded to edit")
+		}
+	}
+	if v := deepseekView(protocol.Request{Action: "prepare-review"}); !protocol.UUID.MatchString(v.ID) {
+		t.Fatal(v)
+	}
+}

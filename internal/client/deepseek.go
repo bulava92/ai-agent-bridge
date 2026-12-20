@@ -114,7 +114,7 @@ func DeepSeekWorker() error {
 			time.Sleep(2 * time.Second)
 		default:
 			m := r.Message
-			if err := startDeepseek(m.To, "", protocol.MessageBody(m.Label, m.Text), m.ID); err != nil {
+			if err := startDeepseek(m.To, m.StartTitle, protocol.MessageBody(m.Label, m.Text), m.ID); err != nil {
 				log.Printf("deepseek %s: %v", m.ID, err)
 				deepseekReceipt(m.ID, false)
 			}
@@ -164,7 +164,7 @@ func startDeepseek(id, title, text, delivery string) error {
 	var offset int64
 	cwd := os.Getenv("MANDARIN_WORKSPACE")
 	args := []string{"-p", "--output-format", "json"}
-	if delivery == "" {
+	if title != "" {
 		args = append(args, "--session-id", id, "--name", title)
 	} else {
 		path = findDeepseekTranscript(deepseekHome(), id)
@@ -206,11 +206,17 @@ func startDeepseek(id, title, text, delivery string) error {
 		if delivery == "" {
 			err = <-done
 		} else {
+			hasReceipt := func() bool {
+				if path == "" {
+					path = findDeepseekTranscript(deepseekHome(), id)
+				}
+				return deepseekReceived(path, offset, text)
+			}
 			select {
 			case err = <-done:
-				deepseekReceipt(delivery, err == nil || deepseekReceived(path, offset, text))
+				deepseekReceipt(delivery, err == nil || hasReceipt())
 			case <-time.After(deepseekLeaseWait):
-				received := deepseekReceived(path, offset, text)
+				received := hasReceipt()
 				if !received {
 					cancel()
 				}
@@ -230,8 +236,11 @@ func startDeepseek(id, title, text, delivery string) error {
 }
 
 func deepseekView(q protocol.Request) protocol.View {
-	if q.Action == "create" {
+	if q.Action == "create" || q.Action == "prepare-review" {
 		id := googleuuid.NewString()
+		if q.Action == "prepare-review" {
+			return protocol.View{ID: id}
+		}
 		if err := startDeepseek(id, q.Title, q.Text, ""); err != nil {
 			return protocol.View{Error: err.Error()}
 		}
@@ -361,7 +370,7 @@ func isAutomatedDeepseekUser(rec deepseekRecord) bool {
 func deepseekHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View {
 	dec := json.NewDecoder(bufio.NewReader(r))
 	var entries []protocol.Entry
-	var summaryTitle string
+	var summaryTitle, question string
 	grantWatch := q.Action == "watch" && q.Key != ""
 	// A partial text block without a stop reason is conclusive only when
 	// our worker has already observed the process exit successfully.
@@ -384,6 +393,8 @@ func deepseekHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.
 			continue
 		}
 
+		previous := question
+		question = ""
 		switch rec.Type {
 		case "custom-title":
 			if t := strings.TrimSpace(rec.CustomTitle); t != "" {
@@ -415,16 +426,19 @@ func deepseekHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.
 				if e != nil {
 					continue
 				}
-				v = protocol.VerifyText(q, text, rec.UUID, at.Unix())
+				v = protocol.VerifyReply(q, text, previous, rec.UUID, at.Unix())
 				continue
 			}
 			v.State = "active"
 			entries = append(entries, protocol.Entry{Role: "user", Text: text})
 		case "assistant":
+			text, hasToolUse := extractDeepseekText(rec.Message.Content)
 			if q.Action == "verify" {
+				if !hasToolUse && rec.Message.StopReason == "end_turn" {
+					question = text
+				}
 				continue
 			}
-			text, hasToolUse := extractDeepseekText(rec.Message.Content)
 			if hasToolUse || rec.Message.StopReason == "tool_use" {
 				v.State = "active"
 				continue

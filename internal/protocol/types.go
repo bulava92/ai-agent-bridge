@@ -41,15 +41,16 @@ type Chat struct {
 }
 
 type Message struct {
-	Kind      string `json:"kind,omitempty"`
-	Ambiguous bool   `json:"ambiguous,omitempty"`
-	Label     string `json:"label,omitempty"`
-	ID        string `json:"id,omitempty"`
-	From      string `json:"from,omitempty"`
-	To        string `json:"to,omitempty"`
-	Text      string `json:"text,omitempty"`
-	Reply     string `json:"reply_to,omitempty"`
-	Status    string `json:"status,omitempty"`
+	StartTitle string `json:"start_title,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Ambiguous  bool   `json:"ambiguous,omitempty"`
+	Label      string `json:"label,omitempty"`
+	ID         string `json:"id,omitempty"`
+	From       string `json:"from,omitempty"`
+	To         string `json:"to,omitempty"`
+	Text       string `json:"text,omitempty"`
+	Reply      string `json:"reply_to,omitempty"`
+	Status     string `json:"status,omitempty"`
 }
 
 type Response struct {
@@ -74,6 +75,8 @@ type Entry struct {
 }
 
 type View struct {
+	GrantID     string  `json:"grant_id,omitempty"`
+	Question    string  `json:"question,omitempty"`
 	Boundary    string  `json:"-"`
 	Instruction string  `json:"instruction,omitempty"`
 	At          int64   `json:"at,omitempty"`

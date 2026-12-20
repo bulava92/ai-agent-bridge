@@ -17,7 +17,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("mandarin health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create reference-UUID title prompt | preflight UUID rights path task [files...] | delegate UUID rights path task < approval | grants | grant/cancel/finish ID | result ID | claim ID rights path task | check ID file...")
+		return errors.New("mandarin health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create reference-UUID title prompt | create --review reference-UUID title scope task < approval | preflight UUID rights path task [files...] | delegate UUID rights path task < approval | grants | grant/cancel/finish ID | result ID | claim ID rights path task | check ID file...")
 	}
 	if err := protocol.LoadConfig(); err != nil {
 		return err
@@ -34,9 +34,16 @@ func run(args []string) error {
 			q.Project = p
 		}
 	}
+	if q.Action == "create" && len(args) > 1 && args[1] == "--review" {
+		if len(args) != 6 {
+			return errors.New("usage: mandarin create --review reference-UUID title scope task < approval")
+		}
+		q.Action, q.Title = "create-review", args[3]
+		args = []string{q.Action, args[2], "review", args[4], args[5]}
+	}
 	register := false
 	switch q.Action {
-	case "preflight", "delegate", "claim":
+	case "preflight", "delegate", "create-review", "claim":
 		if len(args) < 5 || (len(args) > 5 && q.Action != "preflight") {
 			return errors.New("expected destination or ID, rights, absolute path and one task")
 		}
@@ -48,7 +55,7 @@ func run(args []string) error {
 		if q.Action == "preflight" {
 			q.Paths = args[5:]
 		}
-		if q.Action == "delegate" {
+		if q.Action == "delegate" || q.Action == "create-review" {
 			input, e := io.ReadAll(io.LimitReader(os.Stdin, 8193))
 			if e != nil || len(input) > 8192 {
 				return protocol.ErrNoApproval

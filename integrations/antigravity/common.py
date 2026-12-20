@@ -149,6 +149,8 @@ def inspect_worker(project: str, state_dir: Path | None = None) -> tuple[bool, s
         return False, "not_running", meta if isinstance(meta, dict) else None
     if not isinstance(meta, dict):
         return False, "missing_meta", None
+    if meta.get("worker_mtime_ns") != Path(__file__).with_name("worker.py").stat().st_mtime_ns:
+        return False, "worker_updated", meta
     ls_address = str(meta.get("ls_address") or "")
     expected_instance = meta.get("instance_id")
     ok, current_instance = check_ls_healthz(ls_address)

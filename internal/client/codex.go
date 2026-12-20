@@ -10,20 +10,37 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"golang.org/x/sys/unix"
 
 	"mandarin/internal/protocol"
 )
 
+// A failed title refresh must not cause a second turn.
+func startCodexTurn(ws *websocket.Conn, id, title, text string) (string, error) {
+	input := []map[string]string{{"type": "text", "text": text}}
+	if err := rpc(ws, "turn/start", map[string]any{"threadId": id, "input": input}, nil); err != nil {
+		return "", err
+	}
+	if rpc(ws, "thread/name/set", map[string]string{"threadId": id, "name": title}, nil) != nil {
+		return "", nil
+	}
+	return title, nil
+}
+
 func deliver(m protocol.Message) error {
 	ws, err := connect()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ECONNREFUSED) {
+		if m.StartTitle == "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ECONNREFUSED)) {
 			return queueMessage(m)
 		}
 		return err
 	}
 	defer ws.Close()
+	if m.StartTitle != "" {
+		_, err := startCodexTurn(ws, m.To, m.StartTitle, protocol.MessageBody(m.Label, m.Text))
+		return err
+	}
 	steered, err := steerMessage(ws, m)
 	if err != nil {
 		return err
@@ -139,18 +156,18 @@ func codexView(q protocol.Request) protocol.View {
 	}
 	defer ws.Close()
 	var out struct{ Thread thread }
-	if q.Action == "create" {
+	if q.Action == "create" || q.Action == "prepare-review" {
 		params := map[string]any{"cwd": os.Getenv("MANDARIN_WORKSPACE"), "ephemeral": false}
 		if rpc(ws, "thread/start", params, &out) != nil || !protocol.UUID.MatchString(out.Thread.ID) {
 			return protocol.View{Error: "thread/start failed"}
 		}
 		id := out.Thread.ID
+		if q.Action == "prepare-review" {
+			return protocol.View{ID: id}
+		}
 		v := protocol.View{ID: id, State: "active"}
-		input := []map[string]string{{"type": "text", "text": q.Text}}
-		if rpc(ws, "turn/start", map[string]any{"threadId": id, "input": input}, nil) != nil {
+		if v.Title, err = startCodexTurn(ws, id, q.Title, q.Text); err != nil {
 			v.State = "turn_failed"
-		} else if rpc(ws, "thread/name/set", map[string]string{"threadId": id, "name": q.Title}, nil) == nil {
-			v.Title = q.Title
 		}
 		return v
 	}
@@ -249,9 +266,6 @@ func (t thread) verify(q protocol.Request) protocol.View {
 			}
 		}
 		if len(parts) != 1 || parts[0].Type != "text" {
-			if q.Rights == "review" {
-				continue
-			}
 			break
 		}
 		body := strings.TrimSpace(parts[0].Text)
@@ -264,19 +278,26 @@ func (t thread) verify(q protocol.Request) protocol.View {
 			for _, reply := range replies {
 				answer := strings.ToLower(strings.TrimSpace(reply.Answer))
 				yes := answer == "да" || strings.HasPrefix(answer, "да,") || strings.HasPrefix(answer, "да ") || strings.HasPrefix(answer, "разрешаю") || answer == "yes"
+				if q.Rights == "review" && (answer == "выдай" || answer == "давай" || answer == "подтверждаю") {
+					yes = true
+				}
 				if reply.QuestionItemID != "" && yes && q.Approval == reply.Question+"\n"+reply.Answer {
 					return protocol.VerifyText(q, q.Approval, turn.ID+"/question/"+reply.QuestionItemID, turn.StartedAt)
 				}
 			}
-			if q.Rights != "review" {
-				break
+			break
+		}
+		var question string
+		if i == 0 && len(t.Turns) > 1 {
+			prev := t.Turns[len(t.Turns)-2]
+			if prev.Status == "completed" && len(prev.Items) > 0 {
+				last := prev.Items[len(prev.Items)-1]
+				if last.Type == "agentMessage" && (last.Phase == "final_answer" || last.Phase == "") {
+					question = last.Text
+				}
 			}
-			continue
 		}
-		if q.Rights == "review" && body != q.Approval {
-			continue
-		}
-		return protocol.VerifyText(q, body, turn.ID, turn.StartedAt)
+		return protocol.VerifyReply(q, body, question, turn.ID, turn.StartedAt)
 	}
 	return protocol.View{Error: protocol.ErrNoApproval.Error()}
 }

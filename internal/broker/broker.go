@@ -118,12 +118,12 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		// Retry only after the previous worker's lease expires. Never cross AGY projects.
 		m := &r.Message
 		var senderAgent, title string
-		err = tx.QueryRow(`SELECT m.id,sender,dest,body,parent,s.agent,coalesce(l.label,''),coalesce(t.title,'')
- FROM messages m LEFT JOIN delivery_labels l ON l.id=m.id JOIN directory c ON c.id=m.dest AND c.archived=0
+		err = tx.QueryRow(`SELECT m.id,sender,dest,body,parent,s.agent,coalesce(l.label,''),coalesce(t.title,''),coalesce(rs.title,'')
+ FROM messages m LEFT JOIN review_starts rs ON rs.grant_id=m.id LEFT JOIN delivery_labels l ON l.id=m.id JOIN directory c ON c.id=m.dest AND c.archived=0
  JOIN chats s ON s.id=m.sender LEFT JOIN titles t ON t.id=s.id
    WHERE c.agent=? AND c.project=? AND NOT EXISTS(SELECT 1 FROM grants g WHERE g.id=m.id AND (g.state<>'pending' OR g.expires<=?)) AND m.state IN ('queued','leased') AND ready<=? AND created>?
    ORDER BY created,m.rowid LIMIT 1`, agent, q.Project, now, now, now-86400).Scan(
-			&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &senderAgent, &m.Label, &title)
+			&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &senderAgent, &m.Label, &title, &m.StartTitle)
 		if errors.Is(err, sql.ErrNoRows) {
 			r.Watch, err = nextWatch(tx, agent, q.Project, now)
 			if err == nil && r.Watch == "" {
@@ -276,6 +276,10 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 }
 
 func expire(db *sql.DB, now time.Time) error {
+	// An ambiguous create may have consumed a one-shot approval without a child ID.
+	if _, err := db.Exec("DELETE FROM issued WHERE grant_id IS NULL AND NOT EXISTS (SELECT 1 FROM creations WHERE sender=issued.sender AND created>=?)", now.Unix()-grantWindow-5); err != nil {
+		return err
+	}
 	if _, err := db.Exec("UPDATE grants SET approval='' WHERE expires<=? AND approval<>''", now.Unix()); err != nil {
 		return err
 	}
