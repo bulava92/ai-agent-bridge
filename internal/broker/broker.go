@@ -38,7 +38,7 @@ func openDB(path string) (*sql.DB, error) {
  state TEXT NOT NULL DEFAULT 'queued', ready INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS delivery_labels(id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, label TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS pending ON messages(state,ready);
- CREATE INDEX IF NOT EXISTS recent ON messages(created);` + grantSchema + completionSchema)
+ CREATE INDEX IF NOT EXISTS recent ON messages(created);` + grantSchema + completionSchema + grantResultSchema)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -126,6 +126,9 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 			&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &senderAgent, &m.Label, &title)
 		if errors.Is(err, sql.ErrNoRows) {
 			r.Watch, err = nextWatch(tx, agent, q.Project, now)
+			if err == nil && r.Watch == "" {
+				err = nextGrantWatch(tx, agent, q.Project, now, &r)
+			}
 			return r, err
 		}
 		if err != nil {
@@ -141,6 +144,9 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		_, err = tx.Exec("UPDATE messages SET state='leased',ready=?,tries=tries+1 WHERE id=?", now+90, m.ID)
 		return r, err
 	case "finished":
+		if q.Key != "" {
+			return r, notifyGrant(tx, agent, q, now)
+		}
 		return r, notifyCreator(tx, agent, q, now)
 	case "ack", "fail":
 		state := "delivered"
@@ -180,6 +186,8 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		return r, errors.New("register this chat first")
 	}
 	switch q.Action {
+	case "grants":
+		return listGrants(tx, q.Chat, now)
 	case "grant", "claim", "cancel", "check", "finish":
 		return grantAction(tx, q, now)
 	case "archive", "restore":
@@ -203,10 +211,10 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 	case "inbox":
 		// Count indistinguishable deliveries before limiting the displayed page.
 		rows, e := tx.Query(`SELECT m.id,sender,dest,body,parent,m.state,coalesce(l.label,''),
- CASE WHEN g.id IS NOT NULL THEN 'grant' WHEN w.notice IS NOT NULL THEN 'completion' ELSE 'message' END,
+ CASE WHEN g.id IS NOT NULL THEN 'grant' WHEN gr.notice IS NOT NULL THEN 'grant-completion' WHEN w.notice IS NOT NULL THEN 'completion' ELSE 'message' END,
  count(*) FILTER(WHERE m.state IN ('delivered','leased')) OVER (PARTITION BY l.label,body)>1
  FROM messages m LEFT JOIN delivery_labels l ON l.id=m.id
- LEFT JOIN grants g ON g.id=m.id LEFT JOIN completions w ON w.notice=m.id
+ LEFT JOIN grants g ON g.id=m.id LEFT JOIN completions w ON w.notice=m.id LEFT JOIN grant_results gr ON gr.notice=m.id
  WHERE dest=? ORDER BY m.rowid DESC LIMIT 30`, q.Chat)
 		if e != nil {
 			return r, e
@@ -274,6 +282,6 @@ func expire(db *sql.DB, now time.Time) error {
 	if _, err := db.Exec("UPDATE messages SET state='expired' WHERE state IN ('queued','leased') AND (created<=? OR id IN (SELECT id FROM grants WHERE expires<=? OR state='cancelled'))", now.Unix()-86400, now.Unix()); err != nil {
 		return err
 	}
-	_, err := db.Exec("DELETE FROM messages WHERE created<=? AND id NOT IN (SELECT id FROM grants WHERE state='active')", now.Unix()-7*86400)
+	_, err := db.Exec("DELETE FROM messages WHERE created<=? AND id NOT IN (SELECT id FROM grants WHERE state='active' UNION SELECT grant_id FROM grant_results WHERE closed>?)", now.Unix()-7*86400, now.Unix()-7*86400)
 	return err
 }

@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"unicode"
 )
@@ -30,6 +32,10 @@ func MessageLabel(agent, title string) string {
 		title = string(runes[:107]) + "…"
 	}
 	return name + " · " + title
+}
+
+func Fingerprint(text string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 }
 
 func MessageBody(label, text string) string {

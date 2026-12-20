@@ -17,7 +17,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("mandarin health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create reference-UUID title prompt | delegate UUID rights path task < approval | grant/cancel/finish ID | claim ID rights path task | check ID file...")
+		return errors.New("mandarin health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create reference-UUID title prompt | preflight UUID rights path task [files...] | delegate UUID rights path task < approval | grants | grant/cancel/finish ID | result ID | claim ID rights path task | check ID file...")
 	}
 	if err := protocol.LoadConfig(); err != nil {
 		return err
@@ -36,16 +36,19 @@ func run(args []string) error {
 	}
 	register := false
 	switch q.Action {
-	case "delegate", "claim":
-		if len(args) != 5 {
+	case "preflight", "delegate", "claim":
+		if len(args) < 5 || (len(args) > 5 && q.Action != "preflight") {
 			return errors.New("expected destination or ID, rights, absolute path and one task")
 		}
 		register = true
 		q.Target, q.Rights, q.Scope, q.Text = args[1], args[2], args[3], args[4]
+		if q.Action != "claim" && !protocol.UUID.MatchString(q.Target) {
+			return errors.New("expected a recipient UUID")
+		}
+		if q.Action == "preflight" {
+			q.Paths = args[5:]
+		}
 		if q.Action == "delegate" {
-			if !protocol.UUID.MatchString(q.Target) {
-				return errors.New("expected a recipient UUID")
-			}
 			input, e := io.ReadAll(io.LimitReader(os.Stdin, 8193))
 			if e != nil || len(input) > 8192 {
 				return protocol.ErrNoApproval
@@ -80,7 +83,7 @@ func run(args []string) error {
 			q.Offset = offset
 			args = args[:n]
 		}
-		if len(args) != n || !protocol.UUID.MatchString(args[1]) {
+		if len(args) != n || !(protocol.UUID.MatchString(args[1]) || q.Action == "result" && strings.HasPrefix(args[1], "msg-")) {
 			return errors.New("expected chat UUID and command arguments")
 		}
 		q.Target = args[1]
@@ -108,6 +111,11 @@ func run(args []string) error {
 				return errors.New("usage: mandarin list [--archived]")
 			}
 			q.Archived = true
+		}
+	case "grants":
+		register = true
+		if len(args) != 1 {
+			return errors.New("usage: mandarin grants")
 		}
 	case "health", "inbox", "origin":
 	case "register":
@@ -141,6 +149,11 @@ func run(args []string) error {
 		return enc.Encode(r.View)
 	}
 	switch q.Action {
+	case "grants":
+		if r.Grants == nil {
+			r.Grants = []protocol.Grant{}
+		}
+		return enc.Encode(r.Grants)
 	case "list":
 		if r.Chats == nil {
 			r.Chats = []protocol.Chat{}

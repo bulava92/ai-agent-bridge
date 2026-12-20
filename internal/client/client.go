@@ -14,12 +14,23 @@ import (
 
 func Call(q protocol.Request) (protocol.Response, error) {
 	var r protocol.Response
+	if q.Action == "finish" {
+		cursor := execute(protocol.Request{Action: "cursor", Chat: q.Chat, Target: q.Chat})
+		if cursor.ID != q.Chat || cursor.Error != "" {
+			return r, errors.New("cannot locate the final response in this chat")
+		}
+		q.Offset = cursor.Next
+	}
 	c, err := net.DialTimeout("unix", protocol.SocketPath(), 2*time.Second)
 	if err != nil {
 		return r, err
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(45 * time.Second))
+	timeout := 45 * time.Second
+	if q.Action == "delegate" {
+		timeout = 80 * time.Second
+	}
+	c.SetDeadline(time.Now().Add(timeout))
 	if err = json.NewEncoder(c).Encode(q); err != nil {
 		return r, err
 	}
@@ -35,9 +46,13 @@ func Call(q protocol.Request) (protocol.Response, error) {
 			return Call(protocol.Request{Action: "complete", Key: r.Task.Key, Project: q.Project, View: &v})
 		}
 		if r.Watch != "" {
-			v := execute(protocol.Request{Action: "watch", Chat: r.Watch, Target: r.Watch})
+			v := execute(protocol.Request{Action: "watch", Chat: r.Watch, Target: r.Watch, Offset: r.Offset, Key: r.WatchGrant})
 			if state := completionState(r.Watch, v); state != "" {
-				if _, err := Call(protocol.Request{Action: "finished", Project: q.Project, Target: r.Watch, Text: state}); err != nil {
+				done := protocol.Request{Action: "finished", Project: q.Project, Target: r.Watch, Text: state, Key: r.WatchGrant}
+				if r.WatchGrant != "" && state == "ready" {
+					done.Fingerprint = protocol.Fingerprint(v.Entries[0].Text)
+				}
+				if _, err := Call(done); err != nil {
 					return r, err
 				}
 			}
@@ -56,11 +71,14 @@ func execute(q protocol.Request) protocol.View {
 	if !protocol.UUID.MatchString(q.Target) || !protocol.UUID.MatchString(q.Chat) {
 		return protocol.View{Error: "invalid chat"}
 	}
-	if q.Action == "check-scope" {
+	if q.Action == "preflight" || q.Action == "check-scope" {
 		if err := checkScope(q); err != nil {
 			return protocol.View{Error: err.Error()}
 		}
-		return protocol.View{ID: q.Chat}
+		if q.Action == "check-scope" {
+			return protocol.View{ID: q.Chat}
+		}
+		q.Action = "chat-status"
 	}
 	switch protocol.LocalAgent() {
 	case protocol.Codex:

@@ -14,21 +14,22 @@ type ChatInfo struct {
 const TaskEdit = "task-edit"
 
 type Request struct {
-	Paths    []string `json:",omitempty"`
-	Rights   string
-	Scope    string
-	Approval string
-	Titles   map[string]*ChatInfo
-	Archived bool
-	Key      string
-	Title    string
-	Offset   int
-	View     *View
-	Action   string
-	Chat     string
-	Project  string
-	Target   string
-	Text     string
+	Fingerprint string   `json:",omitempty"`
+	Paths       []string `json:",omitempty"`
+	Rights      string
+	Scope       string
+	Approval    string
+	Titles      map[string]*ChatInfo
+	Archived    bool
+	Key         string
+	Title       string
+	Offset      int
+	View        *View
+	Action      string
+	Chat        string
+	Project     string
+	Target      string
+	Text        string
 }
 
 type Chat struct {
@@ -52,15 +53,18 @@ type Message struct {
 }
 
 type Response struct {
-	Watch   string
-	Grant   *Grant
-	Refresh []string
-	Task    *Request
-	View    *View
-	Error   string
-	Message Message
-	Chats   []Chat
-	Inbox   []Message
+	Watch      string
+	WatchGrant string
+	Offset     int
+	Grants     []Grant
+	Grant      *Grant
+	Refresh    []string
+	Task       *Request
+	View       *View
+	Error      string
+	Message    Message
+	Chats      []Chat
+	Inbox      []Message
 }
 
 type Entry struct {
@@ -90,7 +94,7 @@ type Grant struct {
 	Rights   string `json:"rights"`
 	Scope    string `json:"scope"`
 	Task     string `json:"task"`
-	Approval string `json:"approval"`
+	Approval string `json:"approval,omitempty"`
 	Expires  int64  `json:"expires"`
 	State    string `json:"state"`
 }

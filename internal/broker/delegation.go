@@ -44,6 +44,9 @@ func explicitOperation(approval, task string) bool {
 }
 
 func validateGrant(q protocol.Request) ([]string, error) {
+	if len(q.Paths) > 0 && q.Rights != protocol.TaskEdit {
+		return nil, errors.New("file lists require task-edit")
+	}
 	if len(q.Rights) > 128 {
 		return nil, errors.New("invalid rights")
 	}
@@ -61,7 +64,7 @@ func validateGrant(q protocol.Request) ([]string, error) {
 			if len(rights) != 1 {
 				return nil, errors.New("task-edit cannot be combined with other rights")
 			}
-			if err := validateTaskPaths(q.Scope, nil); err != nil {
+			if err := validateTaskPaths(q.Scope, q.Paths); err != nil {
 				return nil, err
 			}
 			// Reject an ordinary nested directory before consuming the approval.
@@ -74,6 +77,9 @@ func validateGrant(q protocol.Request) ([]string, error) {
 			}
 		case "review", "edit":
 		case "test", "build", "sudo", "prod", "deploy", "delete", "commit", "push", "restart", "db", "config", "publish", "git-history", "network":
+			if q.Action == "preflight" {
+				continue
+			}
 			// The sender cannot rephrase a privileged operation or add shell steps.
 			if !explicitOperation(q.Approval, q.Text) {
 				return nil, errors.New("quote one explicitly approved operation verbatim")
@@ -94,6 +100,9 @@ func validateGrant(q protocol.Request) ([]string, error) {
 	if strings.TrimSpace(q.Text) != q.Text || q.Text == "" || utf8.RuneCountInString(q.Text) > 1600 || strings.ContainsAny(q.Text, "\r\n\x00\x1b") {
 		return nil, errors.New("expected one precise task")
 	}
+	if q.Action == "preflight" {
+		return rights, nil
+	}
 	if len(q.Approval) > 8192 || strings.TrimSpace(q.Approval) == "" || strings.ContainsAny(q.Approval, "\x00\x1b") {
 		return nil, protocol.ErrNoApproval
 	}
@@ -107,12 +116,22 @@ func (p *pending) delegate(db *sql.DB, agent string, q protocol.Request) (protoc
 	if err != nil {
 		return protocol.Response{}, err
 	}
-	var project string
-	if db.QueryRow("SELECT project FROM directory WHERE id=? AND agent=? AND archived=0", q.Chat, agent).Scan(&project) != nil {
-		return protocol.Response{}, errors.New("inactive sender")
+	var project, peer, targetProject string
+	if db.QueryRow(`SELECT src.project,dst.agent,dst.project FROM directory src JOIN directory dst ON dst.id=?
+ WHERE src.id=? AND src.agent=? AND src.archived=0 AND dst.archived=0 AND src.agent<>dst.agent`, q.Target, q.Chat, agent).Scan(&project, &peer, &targetProject) != nil {
+		return protocol.Response{}, errors.New("expected active chats on different platforms")
+	}
+	if q.Action == "preflight" {
+		if !strings.HasPrefix(q.Scope, protocol.Workspace()+"/") || protocol.ProtectedPath(q.Scope) {
+			return protocol.Response{}, errors.New("standalone preflight is limited to DEV paths")
+		}
+		return p.preflight(peer, targetProject, q)
 	}
 	proof, err := p.ask(agent, protocol.Request{Action: "verify", Project: project, Chat: q.Chat, Target: q.Chat, Approval: q.Approval, Rights: q.Rights})
 	if err != nil {
+		return protocol.Response{}, err
+	}
+	if _, err = p.preflight(peer, targetProject, q); err != nil {
 		return protocol.Response{}, err
 	}
 	return issue(db, agent, q, rights, proof, time.Now().Unix())
@@ -179,7 +198,7 @@ func grantAction(tx *sql.Tx, q protocol.Request, now int64) (protocol.Response, 
 	}
 	previous := g.State
 	active := g.Rights == protocol.TaskEdit && previous == "active"
-	if previous != "pending" && !active {
+	if previous != "pending" && !active && !(previous == "claimed" && q.Action == "finish") {
 		return protocol.Response{}, fmt.Errorf("grant is %s", previous)
 	}
 	switch q.Action {
@@ -219,19 +238,26 @@ func grantAction(tx *sql.Tx, q protocol.Request, now int64) (protocol.Response, 
 		}
 		g.State = "cancelled"
 	case "finish":
-		if !active || q.Chat != g.To {
-			return protocol.Response{}, errors.New("only the recipient can finish an active task")
+		if (!active && previous != "claimed") || q.Chat != g.To || q.Offset < 0 {
+			return protocol.Response{}, errors.New("only the recipient can finish accepted work")
 		}
 		g.State = "completed"
 	default:
 		return protocol.Response{}, errors.New("unknown grant action")
 	}
-	res, err := tx.Exec("UPDATE grants SET state=? WHERE id=? AND state=? AND (state='active' OR expires>?)", g.State, g.ID, previous, now)
+	res, err := tx.Exec("UPDATE grants SET state=? WHERE id=? AND state=? AND (state<>'pending' OR expires>?)", g.State, g.ID, previous, now)
 	if err != nil {
 		return protocol.Response{}, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return protocol.Response{}, errors.New("grant no longer available")
+	}
+	if q.Action == "finish" {
+		_, err = tx.Exec(`INSERT INTO grant_results(grant_id,position,closed,ready)
+ SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM history_blocks WHERE owner=? AND reader=?)`, g.ID, q.Offset, now, now, g.To, g.From)
+		if err != nil {
+			return protocol.Response{}, err
+		}
 	}
 	if q.Action == "cancel" {
 		if _, err = tx.Exec("UPDATE messages SET state='expired' WHERE id=? AND state='queued'", g.ID); err != nil {
@@ -293,4 +319,39 @@ func (p *pending) checkScope(db *sql.DB, agent string, q protocol.Request) (prot
 		return protocol.Response{}, errors.New("scope check failed")
 	}
 	return handle(db, agent, q, time.Now().Unix())
+}
+
+// The recipient checks its own filesystem and chat without receiving the
+// task text or approval. A preflight never reserves an instruction or a right.
+func (p *pending) preflight(peer, project string, q protocol.Request) (protocol.Response, error) {
+	v, err := p.ask(peer, protocol.Request{Action: "preflight", Project: project, Chat: q.Target, Target: q.Target, Rights: q.Rights, Scope: q.Scope, Paths: q.Paths})
+	if err != nil {
+		return protocol.Response{}, err
+	}
+	if v.ID != q.Target {
+		return protocol.Response{}, errors.New("recipient unavailable")
+	}
+	return protocol.Response{View: &protocol.View{ID: q.Target, State: "ready"}}, nil
+}
+
+func listGrants(tx *sql.Tx, chat string, now int64) (protocol.Response, error) {
+	var r protocol.Response
+	rows, err := tx.Query(`SELECT g.id,m.sender,m.dest,g.rights,g.scope,g.task,g.state,
+ CASE WHEN g.state='pending' THEN g.expires ELSE 0 END
+ FROM grants g JOIN messages m ON g.id=m.id WHERE (m.sender=? OR m.dest=?) AND
+ ((g.state='pending' AND g.expires>? AND m.state<>'expired') OR g.state='active'
+ OR (g.state='claimed' AND NOT EXISTS(SELECT 1 FROM messages r WHERE r.parent=g.id)))
+ ORDER BY m.rowid DESC`, chat, chat, now)
+	if err != nil {
+		return r, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var g protocol.Grant
+		if err = rows.Scan(&g.ID, &g.From, &g.To, &g.Rights, &g.Scope, &g.Task, &g.State, &g.Expires); err != nil {
+			return r, err
+		}
+		r.Grants = append(r.Grants, g)
+	}
+	return r, rows.Err()
 }

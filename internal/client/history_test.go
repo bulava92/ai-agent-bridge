@@ -82,3 +82,26 @@ func TestCompletionRequiresAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestGrantCursor(t *testing.T) {
+	v := protocol.View{ID: ownerID, State: "idle"}
+	entries := []protocol.Entry{{Role: "assistant", Text: "old"}}
+	cursor := visible(protocol.Request{Action: "cursor"}, v, entries)
+	q := protocol.Request{Action: "watch", Key: "msg-example", Offset: cursor.Next}
+	if cursor.Next != 1 || completionState(ownerID, visible(q, v, entries)) != "" {
+		t.Fatal("old result")
+	}
+	entries = append(entries, protocol.Entry{Role: "user", Text: "other"})
+	if completionState(ownerID, visible(q, v, entries)) != "interrupted" {
+		t.Fatal("unrelated turn")
+	}
+	entries[1] = protocol.Entry{Role: "assistant", Text: "new"}
+	entries = append(entries, protocol.Entry{Role: "assistant", Text: "later"})
+	for _, action := range []string{"watch", "grant-result"} {
+		q.Action = action
+		result := visible(q, v, entries)
+		if len(result.Entries) != 1 || result.Entries[0].Text != "new" {
+			t.Fatal(result)
+		}
+	}
+}
