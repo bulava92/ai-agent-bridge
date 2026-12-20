@@ -292,6 +292,7 @@ func (t thread) verify(q protocol.Request) protocol.View {
 			if json.Unmarshal([]byte(raw), &replies) != nil {
 				break
 			}
+			allYes := len(replies) > 0
 			for _, reply := range replies {
 				answer := strings.ToLower(strings.TrimSpace(reply.Answer))
 				yes := answer == "да" || strings.HasPrefix(answer, "да,") || strings.HasPrefix(answer, "да ") || strings.HasPrefix(answer, "разрешаю") || answer == "yes"
@@ -299,9 +300,15 @@ func (t thread) verify(q protocol.Request) protocol.View {
 				if (q.Rights == "review" || split) && (answer == "выдай" || answer == "давай" || answer == "подтверждаю") {
 					yes = true
 				}
+				if !yes {
+					allYes = false
+				}
 				if reply.QuestionItemID != "" && yes && q.Approval == reply.Question+"\n"+reply.Answer {
 					return protocol.VerifyText(q, q.Approval, turn.ID+"/question/"+reply.QuestionItemID, at)
 				}
+			}
+			if allYes && q.DevRights() {
+				continue
 			}
 			break
 		}

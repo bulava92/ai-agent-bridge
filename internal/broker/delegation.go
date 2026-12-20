@@ -25,7 +25,28 @@ CREATE TABLE IF NOT EXISTS issued(
  PRIMARY KEY(sender,instruction,right_name));`
 
 const grantWindow = 1800
+const devGrantWindow = 8 * 3600
 const oneShotPrefix = "Поручение на одну попытку. "
+
+func devScope(scope string) bool {
+	for _, root := range strings.Split(scope, ",") {
+		if !strings.HasPrefix(root, protocol.Workspace()+"/") || protocol.ProtectedPath(root) {
+			return false
+		}
+	}
+	return true
+}
+
+func devGrant(q protocol.Request) bool {
+	return q.DevRights() && devScope(q.Scope)
+}
+
+func windowFor(q protocol.Request) int64 {
+	if devGrant(q) {
+		return devGrantWindow
+	}
+	return grantWindow
+}
 
 // A sensitive operation must be a full line or an explicitly quoted
 // instruction. A word cut from the middle of an approval is insufficient.
@@ -53,7 +74,7 @@ func validateGrant(q protocol.Request) ([]string, error) {
 	if len(q.Rights) > 128 {
 		return nil, errors.New("invalid rights")
 	}
-	if !filepath.IsAbs(q.Scope) || filepath.Clean(q.Scope) != q.Scope || q.Scope == "/" || q.Scope == protocol.Workspace() || len(q.Scope) > 512 || strings.ContainsAny(q.Scope, "\r\n\x00\x1b*?[]") {
+	if !filepath.IsAbs(q.Scope) || filepath.Clean(q.Scope) != q.Scope || q.Scope == "/" || q.Scope == protocol.Workspace() || len(q.Scope) > 8192 || strings.ContainsAny(q.Scope, "\r\n\x00\x1b*?[]") {
 		return nil, errors.New("expected a specific absolute project or file path")
 	}
 	rights := strings.Split(q.Rights, ",")
@@ -73,7 +94,7 @@ func validateGrant(q protocol.Request) ([]string, error) {
 		}
 	} else if strings.Contains(q.Scope, ",") || slices.Contains(rights, "gitea") ||
 		(slices.Contains(rights, "commit") && slices.Contains(rights, "push")) {
-		return nil, errors.New("expected task-edit or only commit, push and gitea on DEV repositories")
+		return nil, errors.New("expected task-edit or DEV repository rights on DEV repositories")
 	}
 	for i, right := range rights {
 		if i > 0 && rights[i-1] == right {
@@ -86,7 +107,12 @@ func validateGrant(q protocol.Request) ([]string, error) {
 		case protocol.TaskEdit:
 			return nil, errors.New("task-edit cannot be combined with other rights")
 		case "review", "edit":
-		case "test", "build", "sudo", "prod", "deploy", "delete", "commit", "push", "restart", "db", "config", "publish", "git-history", "network":
+		case "test", "build":
+			if devScope(q.Scope) {
+				continue
+			}
+			fallthrough
+		case "sudo", "prod", "deploy", "delete", "commit", "push", "restart", "db", "config", "publish", "git-history", "network":
 			if q.Action == "preflight" {
 				continue
 			}
@@ -187,19 +213,21 @@ func issue(db *sql.DB, agent string, q protocol.Request, rights []string, proof 
 	if err != nil {
 		return r, err
 	}
-	for _, right := range rights {
-		if right == protocol.TaskEdit {
-			right = "edit"
-		}
-		if err = reserveRight(tx, q.Chat, proof.Instruction, right, r.Message.ID); err != nil {
-			return r, err
+	if !devGrant(q) {
+		for _, right := range rights {
+			if right == protocol.TaskEdit {
+				right = "edit"
+			}
+			if err = reserveRight(tx, q.Chat, proof.Instruction, right, r.Message.ID); err != nil {
+				return r, err
+			}
 		}
 	}
 	return r, tx.Commit()
 }
 
 func validProof(q protocol.Request, proof protocol.View, now int64) bool {
-	return proof.Error == "" && proof.ID == q.Chat && proof.Instruction != "" && proof.At <= now+5 && proof.At+grantWindow > now
+	return proof.Error == "" && proof.ID == q.Chat && proof.Instruction != "" && proof.At <= now+5 && proof.At+windowFor(q) > now
 }
 
 func reserveRight(tx *sql.Tx, chat, instruction, right string, id any) error {
@@ -225,7 +253,7 @@ func enqueueGrant(tx *sql.Tx, agent string, q protocol.Request, rights []string,
 		return protocol.Response{}, err
 	}
 	id := r.Message.ID
-	_, err = tx.Exec("INSERT INTO grants(id,rights,scope,task,approval,expires) VALUES(?,?,?,?,?,?)", id, strings.Join(rights, ","), q.Scope, q.Text, q.Approval, proof.At+grantWindow)
+	_, err = tx.Exec("INSERT INTO grants(id,rights,scope,task,approval,expires) VALUES(?,?,?,?,?,?)", id, strings.Join(rights, ","), q.Scope, q.Text, q.Approval, proof.At+windowFor(q))
 	if err != nil {
 		return protocol.Response{}, err
 	}

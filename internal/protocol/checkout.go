@@ -9,20 +9,39 @@ import (
 
 func Workspace() string { return Setting("MANDARIN_WORKSPACE", "/srv/projects") }
 
+// DevRights reports whether every right is a routine DEV operation that does
+// not require verbatim shell quoting or single-issue lockouts inside Workspace.
+func (q Request) DevRights() bool {
+	if q.Rights == "" {
+		return false
+	}
+	for _, right := range strings.Split(q.Rights, ",") {
+		switch right {
+		case TaskEdit, "review", "edit", "test", "build", "commit", "push", "gitea":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // RepositoryGrant requires exact DEV checkouts for every root in scope.
 // General network access is separate from Gitea issue operations.
 func (q Request) RepositoryGrant() bool {
 	if q.Rights == TaskEdit {
 		return true
 	}
+	hasRepoRight := false
 	for _, right := range strings.Split(q.Rights, ",") {
 		switch right {
 		case "commit", "push", "gitea":
+			hasRepoRight = true
+		case "test", "build":
 		default:
 			return false
 		}
 	}
-	return true
+	return hasRepoRight || strings.Contains(q.Scope, ",")
 }
 
 func ProtectedPath(path string) bool {

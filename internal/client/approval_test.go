@@ -86,6 +86,10 @@ func TestQuestionConsent(t *testing.T) {
 		if th.verify(q).Error == "" {
 			t.Fatal("used older instruction")
 		}
+		devQ := protocol.Request{Chat: ownerID, Rights: protocol.TaskEdit, Approval: "старый запрос"}
+		if ok := th.verify(devQ).Instruction != ""; ok != (answer == "Да, один раз") {
+			t.Fatal("DEV grant after popup reply", answer, ok)
+		}
 	}
 	question = "Создать 2 чата для правок API и UI?"
 	q.Rights = protocol.TaskEdit

@@ -137,7 +137,7 @@ func bindChat(tx *sql.Tx, agent, remote string, q protocol.Request, proof *proto
 	}
 	if proof != nil {
 		q.Target = v.ID
-		if proof.At+grantWindow <= now {
+		if proof.At+windowFor(q) <= now {
 			return protocol.View{}, protocol.ErrNoApproval
 		}
 		grant, err := enqueueGrant(tx, agent, q, []string{q.Rights}, *proof, now)

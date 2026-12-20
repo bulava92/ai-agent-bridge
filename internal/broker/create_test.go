@@ -30,7 +30,7 @@ func TestCreateReview(t *testing.T) {
 		q.Rights = "review"
 		q.Model = "review-model"
 		proof := protocol.View{ID: ownerID, Instruction: "turn", At: now, Question: "Разрешаешь ревью?"}
-		run := func(response protocol.View, rejectModel bool) (protocol.Response, error) {
+		run := func(response protocol.View, rejectModel, expectPrepare bool) (protocol.Response, error) {
 			t.Helper()
 			done := make(chan struct{})
 			var r protocol.Response
@@ -48,7 +48,7 @@ func TestCreateReview(t *testing.T) {
 				}
 				steps = append(steps, exchange{peer, "check-model", model})
 			}
-			if !rejectModel {
+			if expectPrepare {
 				steps = append(steps, exchange{peer, "prepare-review", response})
 			}
 			for _, step := range steps {
@@ -82,7 +82,7 @@ func TestCreateReview(t *testing.T) {
 			return r, failure
 		}
 		if peer != protocol.DeepSeek {
-			if _, err := run(protocol.View{}, true); err == nil || err.Error() != "model unavailable" {
+			if _, err := run(protocol.View{}, true, false); err == nil || err.Error() != "model unavailable" {
 				t.Fatal("expected catalog refusal", err)
 			}
 			var reserved int
@@ -90,17 +90,20 @@ func TestCreateReview(t *testing.T) {
 				t.Fatal("model check consumed approval", reserved, err)
 			}
 		}
-		if _, err := run(protocol.View{Error: "adapter timeout"}, false); err == nil {
+		if _, err := run(protocol.View{Error: "adapter timeout"}, false, true); err == nil {
 			t.Fatal("failed creation accepted")
 		}
-		if _, err := issue(db, sender, q, []string{"review"}, proof, now); err == nil || !strings.Contains(err.Error(), "already issued") {
-			t.Fatal("reissued after timeout", err)
+		if _, err := db.Exec("UPDATE creations SET created=created-31"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := run(protocol.View{ID: child}, false, false); err == nil || !strings.Contains(err.Error(), "already issued") {
+			t.Fatal("recreated review after timeout", err)
 		}
 		if _, err := db.Exec("UPDATE creations SET created=created-31"); err != nil {
 			t.Fatal(err)
 		}
 		proof.Instruction = "next"
-		r, err := run(protocol.View{ID: child}, false)
+		r, err := run(protocol.View{ID: child}, false, true)
 		if err != nil || r.View.ID != child || r.View.GrantID == "" {
 			t.Fatal(r.View, err)
 		}
@@ -121,8 +124,11 @@ func TestCreateReview(t *testing.T) {
 		if err != nil || grant.Grant.Rights != "review" || grant.Grant.Task != q.Text || grant.Grant.Approval != "Вопрос агента: "+proof.Question+"\nОтвет пользователя: да" {
 			t.Fatal("bad grant", err)
 		}
-		if _, err := issue(db, sender, q, []string{"review"}, proof, now+1); err == nil {
-			t.Fatal("reused review")
+		if _, err := db.Exec("UPDATE creations SET created=created-31"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := run(protocol.View{ID: child}, false, false); err == nil {
+			t.Fatal("reused review creation")
 		}
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,9 +156,9 @@ func TestGrantValidation(t *testing.T) {
 func TestDevGitGrant(t *testing.T) {
 	const roots = "/srv/projects/app,/srv/projects/ui"
 	q := protocol.Request{
-		Action: "delegate", Chat: ownerID, Target: targetID, Scope: roots, Rights: "push,commit,gitea",
-		Text:     "Тематические коммиты; push в origin и закрытие app#1, ui#2",
-		Approval: "Поручи закоммитить по темам, запушить оба репозитория и закрыть задачи",
+		Action: "delegate", Chat: ownerID, Target: targetID, Scope: roots, Rights: "push,commit,gitea,test,build",
+		Text:     "Тематические коммиты; тесты, сборка, push в origin и закрытие app#1, ui#2",
+		Approval: "Поручи прогнать тесты, собрать, закоммитить по темам, запушить оба репозитория и закрыть задачи",
 	}
 	rights, err := validateGrant(q)
 	if err != nil {
@@ -172,12 +173,41 @@ func TestDevGitGrant(t *testing.T) {
 	if _, err := validateGrant(pre); err != nil {
 		t.Fatal(err)
 	}
-	for _, right := range []string{"commit", "push", "gitea", "commit,push"} {
+	for _, right := range []string{"commit", "push", "gitea", "commit,push", "test,build", "test,build,commit,push,gitea"} {
 		part := q
 		part.Rights = right
 		if _, err := validateGrant(part); err != nil {
 			t.Fatal(right, err)
 		}
+	}
+	// Many DEV worktrees (> 512 bytes) fit in a single grant without splitting.
+	var many []string
+	for i := range 20 {
+		many = append(many, "/srv/projects/repo-with-long-name-"+string(rune('a'+i))+"-service-module")
+	}
+	big := q
+	big.Rights = protocol.TaskEdit
+	big.Scope = strings.Join(many, ",")
+	if len(big.Scope) <= 512 {
+		t.Fatal("expected scope > 512 bytes")
+	}
+	if _, err := validateGrant(big); err != nil {
+		t.Fatal("large multi-repo scope rejected:", err)
+	}
+	// Single-path DEV test/build works on subdirectories without verbatim quoting.
+	devSub := q
+	devSub.Scope = "/srv/projects/app/tests/unit"
+	for _, right := range []string{"test", "build", "test,build"} {
+		devSub.Rights = right
+		if _, err := validateGrant(devSub); err != nil {
+			t.Fatal(right, err)
+		}
+	}
+	// PROD test still requires prod right and explicitOperation.
+	prodTest := devSub
+	prodTest.Scope, prodTest.Rights = "/srv/projects/production", "prod,test"
+	if _, err := validateGrant(prodTest); err == nil {
+		t.Fatal("prod test accepted without explicit operation")
 	}
 	for _, scope := range []string{roots + ",/srv/projects/production", roots + ",/tmp/ui", roots + ",/srv/projects/app", "/srv/projects/app/src"} {
 		bad := q
@@ -215,7 +245,7 @@ func TestDevGitGrant(t *testing.T) {
 	}
 	id := r.Message.ID
 	run(protocol.DeepSeek, protocol.Request{Action: "take", Project: protocol.DeepSeek})
-	claim := protocol.Request{Action: "claim", Chat: targetID, Target: id, Scope: roots, Rights: "commit,gitea,push", Text: q.Text}
+	claim := protocol.Request{Action: "claim", Chat: targetID, Target: id, Scope: roots, Rights: "build,commit,gitea,push,test", Text: q.Text}
 	if g := run(protocol.DeepSeek, claim).Grant; !g.Accepted || g.State != "claimed" || g.Approval != q.Approval {
 		t.Fatal("expected one claim with original approval")
 	}
@@ -225,11 +255,13 @@ func TestDevGitGrant(t *testing.T) {
 	if g := run(protocol.DeepSeek, protocol.Request{Action: "finish", Chat: targetID, Target: id}).Grant; g.State != "completed" {
 		t.Fatal("expected completed grant")
 	}
-	for _, right := range rights {
-		q.Rights = right
-		if _, err := issue(db, protocol.Codex, q, []string{right}, proof, 105); err == nil {
-			t.Fatal("reused right", right)
-		}
+	// Multiple DEV grants from the same instruction work within devGrantWindow (e.g. after 2h),
+	// but expire after devGrantWindow.
+	if _, err := issue(db, protocol.Codex, q, rights, proof, 100+7200); err != nil {
+		t.Fatal("second DEV grant from same instruction failed:", err)
+	}
+	if _, err := issue(db, protocol.Codex, q, rights, proof, 100+devGrantWindow); err == nil {
+		t.Fatal("expired DEV instruction accepted")
 	}
 }
 
@@ -296,11 +328,6 @@ func TestTaskEdit(t *testing.T) {
 				t.Fatal(e)
 			}
 			id := r.Message.ID
-			again := q
-			again.Rights = "edit"
-			if _, e = issue(db, sender, again, []string{"edit"}, proof, now); e == nil {
-				t.Fatal("approval reused")
-			}
 			m := run(recipient, protocol.Request{Action: "take", Project: recipient}).Message
 			if m.ID != id {
 				t.Fatal("task delivery")

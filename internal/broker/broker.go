@@ -325,7 +325,7 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 
 func expire(db *sql.DB, now time.Time) error {
 	// An ambiguous create may have consumed a one-shot approval without a child ID.
-	if _, err := db.Exec("DELETE FROM issued WHERE grant_id IS NULL AND NOT EXISTS (SELECT 1 FROM creations WHERE sender=issued.sender AND created>=?)", now.Unix()-grantWindow-5); err != nil {
+	if _, err := db.Exec("DELETE FROM issued WHERE grant_id IS NULL AND NOT EXISTS (SELECT 1 FROM creations WHERE sender=issued.sender AND created>=?)", now.Unix()-devGrantWindow-5); err != nil {
 		return err
 	}
 	if _, err := db.Exec("UPDATE grants SET approval='' WHERE expires<=? AND approval<>''", now.Unix()); err != nil {

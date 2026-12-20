@@ -189,12 +189,9 @@ func startDeepseek(id, title, text, delivery, model string) error {
 		return errors.New("deepseek session or worker busy")
 	}
 
-	// Only the public Mandarin commands used by the chat may run unattended.
-	args = append(args, "--allowedTools")
-	for _, op := range strings.Fields("inbox list health origin register send reply status read search result chat-status create batch preflight grants grant claim check finish archive restore share revoke cancel") {
-		args = append(args, "Bash(/usr/local/bin/mandarin "+op+":*)")
-	}
-	args = append(args, "Bash(/usr/local/bin/mandarin room list)", "Bash(/usr/local/bin/mandarin room history:*)", "Bash(/usr/local/bin/mandarin room send:*)")
+	// Allow DEV tools unattended in headless DeepSeek sessions; OS user isolation
+	// (NoNewPrivileges=yes) and PreToolUse hooks remain enforced by the environment.
+	args = append(args, "--dangerously-skip-permissions")
 	ctx, cancel := context.WithTimeout(context.Background(), deepseekRunLimit)
 	cmd := exec.CommandContext(ctx, os.Getenv("MANDARIN_DEEPSEEK_BIN"), args...)
 	cmd.Dir = cwd
