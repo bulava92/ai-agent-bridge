@@ -14,6 +14,8 @@ type ChatInfo struct {
 const TaskEdit = "task-edit"
 
 type Request struct {
+	ReportStart *int     `json:",omitempty"`
+	GrantNotice bool     `json:"-"`
 	Model       string   `json:",omitempty"`
 	Members     []string `json:",omitempty"`
 	To          string   `json:",omitempty"`
@@ -46,22 +48,23 @@ type Chat struct {
 }
 
 type Message struct {
-	Model      string `json:"model,omitempty"`
-	RoomID     string `json:"room_id,omitempty"`
-	PostID     string `json:"post_id,omitempty"`
-	Seq        int    `json:"seq,omitempty"`
-	After      *int   `json:"after_seq,omitempty"`
-	Parent     string `json:"parent_post_id,omitempty"`
-	StartTitle string `json:"start_title,omitempty"`
-	Kind       string `json:"kind,omitempty"`
-	Ambiguous  bool   `json:"ambiguous,omitempty"`
-	Label      string `json:"label,omitempty"`
-	ID         string `json:"id,omitempty"`
-	From       string `json:"from,omitempty"`
-	To         string `json:"to,omitempty"`
-	Text       string `json:"text,omitempty"`
-	Reply      string `json:"reply_to,omitempty"`
-	Status     string `json:"status,omitempty"`
+	GrantIDs   []string `json:"grant_ids,omitempty"`
+	Model      string   `json:"model,omitempty"`
+	RoomID     string   `json:"room_id,omitempty"`
+	PostID     string   `json:"post_id,omitempty"`
+	Seq        int      `json:"seq,omitempty"`
+	After      *int     `json:"after_seq,omitempty"`
+	Parent     string   `json:"parent_post_id,omitempty"`
+	StartTitle string   `json:"start_title,omitempty"`
+	Kind       string   `json:"kind,omitempty"`
+	Ambiguous  bool     `json:"ambiguous,omitempty"`
+	Label      string   `json:"label,omitempty"`
+	ID         string   `json:"id,omitempty"`
+	From       string   `json:"from,omitempty"`
+	To         string   `json:"to,omitempty"`
+	Text       string   `json:"text,omitempty"`
+	Reply      string   `json:"reply_to,omitempty"`
+	Status     string   `json:"status,omitempty"`
 }
 
 type Response struct {
@@ -91,6 +94,7 @@ type Entry struct {
 }
 
 type View struct {
+	ReportStart int     `json:"-"`
 	Model       string  `json:"model,omitempty"`
 	GrantID     string  `json:"grant_id,omitempty"`
 	Question    string  `json:"question,omitempty"`

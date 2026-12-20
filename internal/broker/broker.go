@@ -3,6 +3,7 @@ package broker
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -39,6 +40,9 @@ func openDB(path string) (*sql.DB, error) {
  CREATE TABLE IF NOT EXISTS delivery_labels(id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, label TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS pending ON messages(state,ready);
  CREATE INDEX IF NOT EXISTS recent ON messages(created);` + grantSchema + completionSchema + grantResultSchema + roomSchema + modelSchema)
+	if err == nil {
+		err = migrateGrantNotices(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -214,10 +218,11 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		// Count indistinguishable deliveries before limiting the displayed page.
 		rows, e := tx.Query(`SELECT m.id,sender,m.dest,coalesce(rm.body,m.body),parent,m.state,coalesce(l.label,''),
  coalesce(rm.room_id,''),coalesce(rm.post_id,''),coalesce(rm.seq,0),rm.seen,coalesce(rm.parent_id,''),
- CASE WHEN rm.post_id IS NOT NULL THEN 'room' WHEN g.id IS NOT NULL THEN 'grant' WHEN gr.notice IS NOT NULL THEN 'grant-completion' WHEN w.notice IS NOT NULL THEN 'completion' ELSE 'message' END,
+ CASE WHEN rm.post_id IS NOT NULL THEN 'room' WHEN g.id IS NOT NULL THEN 'grant' WHEN w.notice IS NOT NULL THEN 'completion' ELSE 'message' END,
+ (SELECT json_group_array(grant_id ORDER BY rowid) FROM grant_results WHERE notice=m.id),
  count(*) FILTER(WHERE m.state IN ('delivered','leased')) OVER (PARTITION BY l.label,coalesce(rm.body,m.body))>1
  FROM messages m LEFT JOIN room_mail rm ON rm.message_id=m.id LEFT JOIN delivery_labels l ON l.id=m.id
- LEFT JOIN grants g ON g.id=m.id LEFT JOIN completions w ON w.notice=m.id LEFT JOIN grant_results gr ON gr.notice=m.id
+ LEFT JOIN grants g ON g.id=m.id LEFT JOIN completions w ON w.notice=m.id
  WHERE m.dest=? AND (rm.message_id IS NULL OR (rm.seen IS NOT NULL AND m.state IN ('leased','delivered'))) ORDER BY m.rowid DESC LIMIT 30`, q.Chat)
 		if e != nil {
 			return r, e
@@ -225,8 +230,15 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		defer rows.Close()
 		for rows.Next() {
 			var m protocol.Message
-			if e = rows.Scan(&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &m.Status, &m.Label, &m.RoomID, &m.PostID, &m.Seq, &m.After, &m.Parent, &m.Kind, &m.Ambiguous); e != nil {
+			var ids []byte
+			if e = rows.Scan(&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &m.Status, &m.Label, &m.RoomID, &m.PostID, &m.Seq, &m.After, &m.Parent, &m.Kind, &ids, &m.Ambiguous); e != nil {
 				return r, e
+			}
+			if e = json.Unmarshal(ids, &m.GrantIDs); e != nil {
+				return r, e
+			}
+			if len(m.GrantIDs) > 0 {
+				m.Kind = "grant-completion"
 			}
 			r.Inbox = append(r.Inbox, m)
 		}
@@ -251,7 +263,7 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 			return r, errors.New("select an active chat on the other platform")
 		}
 		// Suppress repeated sends even when a client retried after losing its response.
-		if q.Action != "delegate" {
+		if q.Action != "delegate" && !q.GrantNotice {
 			err = tx.QueryRow(`SELECT id,state FROM messages WHERE id NOT IN (SELECT id FROM grants) AND id NOT IN (SELECT message_id FROM room_deliveries) AND sender=? AND dest=? AND body=? AND parent=? AND created>? LIMIT 1`, m.From, m.To, m.Text, m.Reply, now-30).Scan(&m.ID, &m.Status)
 			if err == nil {
 				r.Message = m

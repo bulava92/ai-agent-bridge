@@ -172,3 +172,13 @@ func TestAntigravityGrantBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedReportWindow(t *testing.T) {
+	entries := []protocol.Entry{{Role: "assistant", Text: "old"}, {Role: "user", Text: "next"}, {Role: "assistant", Text: "progress"}, {Role: "assistant", Text: "report"}}
+	for _, offset := range []int{2, 3} {
+		v := visible(protocol.Request{Action: "watch", Key: "msg-a", Offset: offset}, protocol.View{State: "idle"}, entries)
+		if v.ReportStart != 2 || v.Next != 4 || len(v.Entries) != 1 || v.Entries[0].Text != "report" {
+			t.Fatal(v)
+		}
+	}
+}

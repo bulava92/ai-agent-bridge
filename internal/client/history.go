@@ -26,11 +26,15 @@ func visible(q protocol.Request, v protocol.View, entries []protocol.Entry) prot
 			}
 			// finish marks the start of the remaining turn, not the answer.
 			// Never select a reply to a new input while waiting for the final.
-			for _, e := range entries[q.Offset:] {
-				if e.Role != "assistant" {
-					v.State = "interrupted"
-					return v
-				}
+			// All finish cursors in this uninterrupted run resolve to the
+			// same answer, even if an intermediate update separates them.
+			v.ReportStart = len(entries)
+			for v.ReportStart > 0 && entries[v.ReportStart-1].Role == "assistant" {
+				v.ReportStart--
+			}
+			if q.Offset < v.ReportStart {
+				v.State = "interrupted"
+				return v
 			}
 			v.Next = len(entries)
 			q.Offset = 0

@@ -3,6 +3,7 @@ package broker
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -155,4 +156,131 @@ func TestGrantLifecycle(t *testing.T) {
 			t.Fatal("access after revocation")
 		}
 	})
+}
+
+func TestSharedGrantReport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.sqlite")
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { db.Close() }()
+	now := time.Now().Unix()
+	run := func(agent string, q protocol.Request) protocol.Response {
+		t.Helper()
+		r, e := handle(db, agent, q, now)
+		if e != nil {
+			t.Fatal(q.Action, e)
+		}
+		return r
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, e := db.Exec(query, args...); e != nil {
+			t.Fatal(e)
+		}
+	}
+	const reader = "33333333-3333-4333-8333-333333333333"
+	for id, agent := range map[string]string{ownerID: protocol.Codex, reader: protocol.Codex, targetID: protocol.Antigravity} {
+		run(agent, protocol.Request{Action: "register", Chat: id, Project: agent})
+	}
+	exec("INSERT INTO titles VALUES(?, 'Review')", targetID)
+	// Reopen a pre-grouping database with completed and pending grants.
+	exec(`DROP TRIGGER revoke_grant_result; DROP TABLE grant_results;
+ CREATE TABLE grant_results(grant_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,
+ position INTEGER NOT NULL,closed INTEGER NOT NULL,ready INTEGER NOT NULL,notice TEXT UNIQUE,fingerprint TEXT);`)
+	boundary := protocol.Fingerprint("input")
+	digest := protocol.Fingerprint("report")
+	add := func(id, from, marker string, offset int) {
+		t.Helper()
+		exec(`INSERT INTO messages(id,sender,dest,body,parent,hops,created,state,ready)
+ VALUES(?,?,?,'task','',1,?,'delivered',?)`, id, from, targetID, now-900, now-900)
+		exec(`INSERT INTO grants VALUES(?,'review','/srv/projects/example','task','',?,'claimed')`, id, now+900)
+		run(protocol.Antigravity, protocol.Request{Action: "finish", Chat: targetID, Target: id, Offset: offset, Fingerprint: marker})
+	}
+	add("msg-old", ownerID, boundary, 1)
+	exec("UPDATE grant_results SET notice='msg-old-notice',fingerprint=? WHERE grant_id='msg-old'", digest)
+	add("msg-a", ownerID, boundary, 4)
+	add("msg-b", ownerID, boundary, 5)
+	add("msg-c", ownerID, boundary, 6)
+	add("msg-reader", reader, boundary, 4)
+	add("msg-previous", ownerID, boundary, 3)
+	add("msg-hidden", ownerID, protocol.Fingerprint("different input"), 4)
+	add("msg-future", ownerID, boundary, 7)
+	add("msg-expired", ownerID, boundary, 4)
+	exec("UPDATE grant_results SET closed=? WHERE grant_id='msg-expired'", now-86400)
+	reopen := func() {
+		t.Helper()
+		if e := db.Close(); e != nil {
+			t.Fatal(e)
+		}
+		next, e := openDB(path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		db = next
+	}
+	reopen()
+	start := 4
+	done := protocol.Request{Action: "finished", Project: protocol.Antigravity, Target: targetID, Key: "msg-b", Text: "ready", ReportStart: &start, Offset: 6, Fingerprint: digest}
+	run(protocol.Antigravity, done)
+	reopen()
+	done.Key = "msg-a"
+	run(protocol.Antigravity, done)
+	inbox := func(chat string) []protocol.Message {
+		return run(protocol.Codex, protocol.Request{Action: "inbox", Chat: chat}).Inbox
+	}
+	in := inbox(ownerID)
+	if len(in) != 1 || in[0].Kind != "grant-completion" || in[0].Reply != "msg-b" || in[0].Ambiguous ||
+		in[0].Text != "Готов общий отчёт по 3 поручениям в чате «Review»." ||
+		!slices.Equal(in[0].GrantIDs, []string{"msg-a", "msg-b", "msg-c"}) || len(inbox(reader)) != 0 {
+		t.Fatal("wrong group", in)
+	}
+	check := func(id, from string, position int) {
+		t.Helper()
+		q := protocol.Request{Action: "result", Target: id, Chat: from}
+		got, e := grantResult(db, &q)
+		if position < 0 {
+			if e == nil {
+				t.Fatal("unexpected result", id)
+			}
+		} else if e != nil || got != digest || q.Offset != position || q.Target != targetID {
+			t.Fatal("wrong pin", id, q, e)
+		}
+	}
+	check("msg-old", ownerID, 1)
+	for _, id := range in[0].GrantIDs {
+		check(id, ownerID, 6)
+		check(id, reader, -1)
+	}
+	for _, id := range []string{"msg-previous", "msg-hidden", "msg-future", "msg-expired"} {
+		check(id, ownerID, -1)
+	}
+	check("msg-reader", reader, -1)
+	take := protocol.Request{Action: "take", Project: protocol.Codex}
+	if got := run(protocol.Codex, take).Message; got.ID != in[0].ID || got.Text != in[0].Text || run(protocol.Codex, take).Message.ID != "" {
+		t.Fatal("duplicate delivery", got)
+	}
+	// Identical text in a later turn is a different report.
+	start, done.Key, done.Offset = 7, "msg-future", 7
+	run(protocol.Antigravity, done)
+	check("msg-future", ownerID, 7)
+	if got := inbox(ownerID); len(got) != 2 || !slices.Equal(got[0].GrantIDs, []string{"msg-future"}) {
+		t.Fatal(got)
+	}
+	for _, id := range []string{"msg-hidden", "msg-previous"} {
+		done.Key, done.Text = id, "interrupted"
+		run(protocol.Antigravity, done)
+		check(id, ownerID, -1)
+	}
+	if len(inbox(ownerID)) != 4 {
+		t.Fatal("interruptions grouped")
+	}
+	exec("INSERT INTO history_blocks VALUES(?,?)", targetID, ownerID)
+	for _, id := range in[0].GrantIDs {
+		check(id, ownerID, -1)
+	}
+	if run(protocol.Codex, take).Message.ID != "" {
+		t.Fatal("queued after revoke")
+	}
 }
