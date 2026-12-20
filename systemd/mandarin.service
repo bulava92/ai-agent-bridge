@@ -1,0 +1,24 @@
+[Unit]
+Description=Mandarin local agent message broker
+
+[Service]
+DynamicUser=yes
+User=mandarin
+Group=mandarin-clients
+ExecStart=/usr/local/bin/mandarin serve
+RuntimeDirectory=mandarin
+RuntimeDirectoryMode=0750
+StateDirectory=mandarin
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=3
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

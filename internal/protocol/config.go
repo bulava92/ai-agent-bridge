@@ -1,0 +1,80 @@
+package protocol
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func Setting(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+// Use one trusted installation file for background services and interactive
+// clients. Never source a shell file or look in the chat's working directory.
+func LoadConfig() error {
+	f, err := os.Open(Setting("MANDARIN_CONFIG", "/etc/mandarin/mandarin.env"))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	seen := make(map[string]bool)
+	scanner := bufio.NewScanner(f)
+	for n := 1; scanner.Scan(); n++ {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		switch key {
+		case "MANDARIN_GROUP", "MANDARIN_WORKSPACE", "MANDARIN_PROD_ROOT", "MANDARIN_DB", "MANDARIN_SOCKET",
+			"MANDARIN_CODEX_USER", "MANDARIN_ANTIGRAVITY_USER", "MANDARIN_DEEPSEEK_USER",
+			"MANDARIN_CODEX_LABEL", "MANDARIN_ANTIGRAVITY_LABEL", "MANDARIN_DEEPSEEK_LABEL",
+			"MANDARIN_CODEX_BIN", "MANDARIN_AGY_BIN", "MANDARIN_DEEPSEEK_BIN",
+			"MANDARIN_CODEX_SOCKET", "MANDARIN_AGY_HOME", "MANDARIN_DEEPSEEK_HOME":
+		default:
+			return fmt.Errorf("unknown Mandarin setting at line %d", n)
+		}
+		if !ok || seen[key] || value == "" {
+			return fmt.Errorf("invalid or duplicate Mandarin setting at line %d", n)
+		}
+		seen[key] = true
+		if err := os.Setenv(key, value); err != nil {
+			return fmt.Errorf("invalid Mandarin setting at line %d", n)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	for _, key := range []string{"MANDARIN_WORKSPACE", "MANDARIN_PROD_ROOT", "MANDARIN_CODEX_BIN", "MANDARIN_AGY_BIN", "MANDARIN_DEEPSEEK_BIN"} {
+		path := os.Getenv(key)
+		if !seen[key] || !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" || strings.Contains(path, ",") {
+			return fmt.Errorf("expected an absolute path for %s", key)
+		}
+	}
+	for _, key := range []string{"MANDARIN_CODEX_USER", "MANDARIN_ANTIGRAVITY_USER", "MANDARIN_DEEPSEEK_USER"} {
+		if !seen[key] {
+			return fmt.Errorf("missing %s", key)
+		}
+	}
+	for _, key := range []string{"MANDARIN_SOCKET", "MANDARIN_DB", "MANDARIN_CODEX_SOCKET", "MANDARIN_AGY_HOME", "MANDARIN_DEEPSEEK_HOME"} {
+		if path := os.Getenv(key); path != "" && (!filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/") {
+			return fmt.Errorf("invalid path for %s", key)
+		}
+	}
+	labels := map[string]bool{}
+	for _, agent := range []string{Codex, Antigravity, DeepSeek} {
+		name := signature(agent)
+		lower := strings.ToLower(name)
+		if name != CleanTitle(name) || strings.Contains(name, " · ") || labels[lower] {
+			return fmt.Errorf("invalid or duplicate label for %s", agent)
+		}
+		labels[lower] = true
+	}
+	return nil
+}

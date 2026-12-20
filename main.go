@@ -1,0 +1,172 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"strconv"
+	"strings"
+
+	"mandarin/internal/broker"
+	"mandarin/internal/client"
+	"mandarin/internal/protocol"
+)
+
+func run(args []string) error {
+	if len(args) == 0 {
+		return errors.New("mandarin health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create reference-UUID title prompt | delegate UUID rights path task < approval | grant/cancel/finish ID | claim ID rights path task | check ID file...")
+	}
+	if err := protocol.LoadConfig(); err != nil {
+		return err
+	}
+	q := protocol.Request{Action: args[0], Project: "-"}
+	switch protocol.LocalAgent() {
+	case protocol.Codex:
+		q.Chat = os.Getenv("CODEX_THREAD_ID")
+	case protocol.DeepSeek:
+		q.Chat = os.Getenv("MANDARIN_DEEPSEEK_SESSION_ID")
+	case protocol.Antigravity:
+		q.Chat = os.Getenv("ANTIGRAVITY_CONVERSATION_ID")
+		if p := os.Getenv("ANTIGRAVITY_PROJECT_ID"); p != "" {
+			q.Project = p
+		}
+	}
+	register := false
+	switch q.Action {
+	case "delegate", "claim":
+		if len(args) != 5 {
+			return errors.New("expected destination or ID, rights, absolute path and one task")
+		}
+		register = true
+		q.Target, q.Rights, q.Scope, q.Text = args[1], args[2], args[3], args[4]
+		if q.Action == "delegate" {
+			if !protocol.UUID.MatchString(q.Target) {
+				return errors.New("expected a recipient UUID")
+			}
+			input, e := io.ReadAll(io.LimitReader(os.Stdin, 8193))
+			if e != nil || len(input) > 8192 {
+				return protocol.ErrNoApproval
+			}
+			q.Approval = strings.TrimSpace(string(input))
+		}
+	case "check":
+		if len(args) < 3 {
+			return errors.New("expected task ID and absolute file paths")
+		}
+		q.Target, q.Paths = args[1], args[2:]
+	case "grant", "cancel", "finish":
+		if len(args) != 2 {
+			return errors.New("expected message ID")
+		}
+		q.Target = args[1]
+
+	case "archive", "restore", "share", "revoke", "create", "chat-status", "read", "search", "result":
+		register = true
+		n := 2
+		switch q.Action {
+		case "search":
+			n = 3
+		case "create":
+			n = 4
+		}
+		if len(args) == n+1 && (q.Action == "search" || q.Action == "read") {
+			offset, e := strconv.Atoi(args[n])
+			if e != nil || offset < 0 {
+				return errors.New("expected a nonnegative offset")
+			}
+			q.Offset = offset
+			args = args[:n]
+		}
+		if len(args) != n || !protocol.UUID.MatchString(args[1]) {
+			return errors.New("expected chat UUID and command arguments")
+		}
+		q.Target = args[1]
+		if n >= 3 {
+			q.Text = args[n-1]
+		}
+		if n == 4 {
+			q.Title = args[2]
+		}
+	case "serve":
+		return broker.Serve()
+	case "deepseek-worker":
+		if protocol.LocalAgent() != protocol.DeepSeek {
+			return errors.New("run deepseek-worker as the configured DeepSeek user")
+		}
+		return client.DeepSeekWorker()
+	case "codex-worker":
+		if protocol.LocalAgent() != protocol.Codex {
+			return errors.New("run codex-worker as the configured Codex user")
+		}
+		client.CodexWorker()
+	case "list":
+		if len(args) > 1 {
+			if len(args) != 2 || args[1] != "--archived" {
+				return errors.New("usage: mandarin list [--archived]")
+			}
+			q.Archived = true
+		}
+	case "health", "inbox", "origin":
+	case "register":
+		q.Text = strings.Join(args[1:], " ")
+	case "send", "reply", "status", "take", "ack", "fail":
+		if len(args) < 2 {
+			return errors.New("missing recipient or ID")
+		}
+		q.Target = args[1]
+		q.Text = strings.Join(args[2:], " ")
+		if q.Action == "take" {
+			q.Project = args[1]
+		}
+	default:
+		return errors.New("unknown command")
+	}
+	if register || q.Action == "send" || q.Action == "reply" || q.Action == "inbox" || q.Action == "origin" {
+		if _, err := client.Call(protocol.Request{Action: "register", Chat: q.Chat, Project: q.Project}); err != nil {
+			return err
+		}
+	}
+	r, err := client.Call(q)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(os.Stdout)
+	if r.Grant != nil {
+		return enc.Encode(r.Grant)
+	}
+	if r.View != nil {
+		return enc.Encode(r.View)
+	}
+	switch q.Action {
+	case "list":
+		if r.Chats == nil {
+			r.Chats = []protocol.Chat{}
+		}
+		return enc.Encode(r.Chats)
+	case "inbox":
+		if r.Inbox == nil {
+			r.Inbox = []protocol.Message{}
+		}
+		return enc.Encode(r.Inbox)
+	case "status", "send", "reply", "take", "delegate", "origin":
+		if q.Action != "take" {
+			r.Message.Text = ""
+		}
+		return enc.Encode(r.Message)
+	case "register":
+		fmt.Println(q.Chat)
+	default:
+		fmt.Println("ok")
+	}
+	return nil
+}
+
+func main() {
+	log.SetFlags(0)
+	if err := run(os.Args[1:]); err != nil {
+		log.Fatal(err)
+	}
+}

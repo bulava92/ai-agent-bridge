@@ -1,0 +1,13 @@
+/mandarin
+*.db*
+*.sqlite*
+__pycache__/
+*.pyc
+.env
+.env.*
+*.env
+*.env.*
+*.log
+*.key
+*.pem
+!.env.example

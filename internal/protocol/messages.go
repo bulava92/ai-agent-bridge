@@ -1,0 +1,63 @@
+package protocol
+
+import (
+	"strings"
+	"unicode"
+)
+
+func CleanTitle(title string) string {
+	title = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) {
+			return ' '
+		}
+		return r
+	}, title)
+	return strings.Join(strings.Fields(title), " ")
+}
+
+func signature(agent string) string {
+	name := map[string]string{Codex: "Codex", Antigravity: "Antigravity", DeepSeek: "DeepSeek"}[agent]
+	return "🍊 от " + Setting("MANDARIN_"+strings.ToUpper(agent)+"_LABEL", name)
+}
+
+func MessageLabel(agent, title string) string {
+	name := signature(agent)
+	title = CleanTitle(title)
+	if title == "" {
+		return name
+	}
+	if runes := []rune(title); len(runes) > 108 {
+		title = string(runes[:107]) + "…"
+	}
+	return name + " · " + title
+}
+
+func MessageBody(label, text string) string {
+	return label + "\n" + text
+}
+
+// In a user turn the bridge always puts its signature on the first line.
+// Antigravity can wrap the same signature inside a system notification.
+func IncomingMessage(body string, system bool) bool {
+	lower := strings.ToLower(body)
+	if strings.Contains(lower, "[mandarin") || strings.Contains(lower, "-bridge id=") || strings.Contains(lower, "[message]") {
+		return true
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(lower), "\n")
+	first = strings.TrimSpace(first)
+	for _, agent := range []string{Codex, Antigravity, DeepSeek} {
+		label := strings.ToLower(signature(agent))
+		if first == label || strings.HasPrefix(first, label+" · ") || (system && strings.Contains(lower, label)) {
+			return true
+		}
+	}
+	return false
+}
+
+func VerifyText(q Request, body, key string, at int64) View {
+	body = strings.TrimSpace(body)
+	if body == "" || body != q.Approval || IncomingMessage(body, false) || strings.HasPrefix(body, "<") || strings.HasPrefix(body, "# AGENTS.md") {
+		return View{Error: ErrNoApproval.Error()}
+	}
+	return View{ID: q.Chat, Instruction: key, At: at}
+}

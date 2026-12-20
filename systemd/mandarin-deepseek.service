@@ -1,0 +1,13 @@
+[Unit]
+Description=Mandarin delivery to registered DeepSeek sessions
+
+[Service]
+ExecStart=/usr/local/bin/mandarin deepseek-worker
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

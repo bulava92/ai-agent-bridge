@@ -1,0 +1,279 @@
+package broker
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	_ "modernc.org/sqlite"
+
+	"mandarin/internal/protocol"
+)
+
+func openDB(path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`PRAGMA journal_mode=WAL;
+ PRAGMA synchronous=FULL;
+ PRAGMA foreign_keys=ON;
+ CREATE TABLE IF NOT EXISTS chats(
+ id TEXT PRIMARY KEY, agent TEXT NOT NULL, project TEXT NOT NULL, name TEXT NOT NULL, seen INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS history_blocks(owner TEXT,reader TEXT,PRIMARY KEY(owner,reader));
+ CREATE TABLE IF NOT EXISTS creations(id INTEGER PRIMARY KEY,sender TEXT,created INTEGER,child TEXT UNIQUE);
+ CREATE TABLE IF NOT EXISTS titles(id TEXT PRIMARY KEY,title TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS visibility(id TEXT PRIMARY KEY, archived INTEGER NOT NULL DEFAULT 0, misses INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS subagents(id TEXT PRIMARY KEY);
+ DROP VIEW IF EXISTS directory;
+ CREATE VIEW directory AS SELECT c.*,coalesce(v.archived,0) AS archived
+ FROM chats c LEFT JOIN visibility v ON v.id=c.id WHERE coalesce(v.misses,0)<2 AND c.id NOT IN (SELECT id FROM subagents);
+ CREATE TABLE IF NOT EXISTS messages(
+ id TEXT PRIMARY KEY, sender TEXT NOT NULL, dest TEXT NOT NULL, body TEXT NOT NULL,
+ parent TEXT NOT NULL, hops INTEGER NOT NULL, created INTEGER NOT NULL,
+ state TEXT NOT NULL DEFAULT 'queued', ready INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS delivery_labels(id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, label TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS pending ON messages(state,ready);
+ CREATE INDEX IF NOT EXISTS recent ON messages(created);` + grantSchema + completionSchema)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// A single broker owns the database. Each request, including a lease, is atomic.
+func handle(db *sql.DB, agent string, q protocol.Request, now int64) (r protocol.Response, err error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return r, err
+	}
+	defer tx.Rollback()
+	r, err = route(tx, agent, q, now)
+	if err != nil {
+		return r, err
+	}
+	return r, tx.Commit()
+}
+
+func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.Response, err error) {
+	switch q.Action {
+	case "health":
+		return r, nil
+	case "titles":
+		// nil means confirmed absent. An omitted ID means unknown, e.g. an offline client.
+		for id, info := range q.Titles {
+			if info != nil && info.Subagent {
+				_, err = tx.Exec(`INSERT OR IGNORE INTO subagents SELECT id FROM chats WHERE id=? AND agent=? AND project=?`, id, agent, q.Project)
+				if err != nil {
+					return r, err
+				}
+				continue
+			}
+			_, err = tx.Exec(`INSERT INTO visibility(id,misses) SELECT id,? FROM chats WHERE id=? AND agent=? AND project=?
+ ON CONFLICT(id) DO UPDATE SET misses=CASE WHEN excluded.misses=0 THEN 0 ELSE min(2,misses+1) END
+ WHERE (excluded.misses=0 AND misses>0) OR (excluded.misses=1 AND misses<2)`, info == nil, id, agent, q.Project)
+			if err != nil {
+				return r, err
+			}
+			if info == nil {
+				continue
+			}
+			if info.UpdatedAt > 0 {
+				_, err = tx.Exec(`UPDATE chats SET seen=? WHERE id=? AND agent=? AND project=? AND seen<>?`, info.UpdatedAt, id, agent, q.Project, info.UpdatedAt)
+				if err != nil {
+					return r, err
+				}
+			}
+			if utf8.RuneCountInString(info.Title) > 240 {
+				continue
+			}
+			_, err = tx.Exec(`INSERT INTO titles SELECT id,? FROM chats WHERE id=? AND agent=? AND project=?
+ ON CONFLICT(id) DO UPDATE SET title=excluded.title WHERE title<>excluded.title`, info.Title, id, agent, q.Project)
+			if err != nil {
+				return r, err
+			}
+		}
+		return r, nil
+	case "list":
+		rows, e := tx.Query(`SELECT c.id,c.agent,c.name,coalesce(t.title,''),NOT EXISTS(SELECT 1 FROM history_blocks WHERE owner=c.id AND reader=?) FROM directory c LEFT JOIN titles t ON t.id=c.id WHERE c.archived=?
+ ORDER BY (trim(coalesce(t.title,''))<>'') DESC,c.seen DESC,c.id`, q.Chat, q.Archived)
+		if e != nil {
+			return r, e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c protocol.Chat
+			if e = rows.Scan(&c.ID, &c.Agent, &c.Name, &c.Title, &c.Shared); e != nil {
+				return r, e
+			}
+			r.Chats = append(r.Chats, c)
+		}
+		return r, rows.Err()
+	case "take":
+		// Retry only after the previous worker's lease expires. Never cross AGY projects.
+		m := &r.Message
+		var senderAgent, title string
+		err = tx.QueryRow(`SELECT m.id,sender,dest,body,parent,s.agent,coalesce(l.label,''),coalesce(t.title,'')
+ FROM messages m LEFT JOIN delivery_labels l ON l.id=m.id JOIN directory c ON c.id=m.dest AND c.archived=0
+ JOIN chats s ON s.id=m.sender LEFT JOIN titles t ON t.id=s.id
+   WHERE c.agent=? AND c.project=? AND NOT EXISTS(SELECT 1 FROM grants g WHERE g.id=m.id AND (g.state<>'pending' OR g.expires<=?)) AND m.state IN ('queued','leased') AND ready<=? AND created>?
+   ORDER BY created,m.rowid LIMIT 1`, agent, q.Project, now, now, now-86400).Scan(
+			&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &senderAgent, &m.Label, &title)
+		if errors.Is(err, sql.ErrNoRows) {
+			r.Watch, err = nextWatch(tx, agent, q.Project, now)
+			return r, err
+		}
+		if err != nil {
+			return r, err
+		}
+		// Keep the original signature on retries and in the recipient's inbox.
+		if m.Label == "" {
+			m.Label = protocol.MessageLabel(senderAgent, title)
+			if _, err = tx.Exec("INSERT INTO delivery_labels VALUES(?,?)", m.ID, m.Label); err != nil {
+				return r, err
+			}
+		}
+		_, err = tx.Exec("UPDATE messages SET state='leased',ready=?,tries=tries+1 WHERE id=?", now+90, m.ID)
+		return r, err
+	case "finished":
+		return r, notifyCreator(tx, agent, q, now)
+	case "ack", "fail":
+		state := "delivered"
+		if q.Action == "fail" {
+			state = "queued"
+		}
+		res, e := tx.Exec(`UPDATE messages SET state=?,ready=?+min(300,10*tries)
+   WHERE id=? AND state='leased' AND dest IN (SELECT id FROM chats WHERE agent=?)`, state, now, q.Target, agent)
+		if e != nil {
+			return r, e
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return r, errors.New("no matching delivery lease")
+		}
+		return r, nil
+	}
+	if !protocol.UUID.MatchString(q.Chat) {
+		return r, errors.New("run inside a Codex or Antigravity conversation")
+	}
+	if q.Action == "register" {
+		if utf8.RuneCountInString(q.Text) > 120 || strings.ContainsAny(q.Text, "\n\r\x1b") {
+			return r, errors.New("invalid chat name")
+		}
+		res, e := tx.Exec(`INSERT INTO chats VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+   name=CASE WHEN excluded.name='' THEN chats.name ELSE excluded.name END, project=excluded.project
+   WHERE chats.agent=excluded.agent`, q.Chat, agent, q.Project, q.Text, now)
+		if e != nil {
+			return r, e
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return r, errors.New("chat belongs to another agent")
+		}
+		return r, nil
+	}
+	var project string
+	if e := tx.QueryRow("SELECT project FROM chats WHERE id=? AND agent=?", q.Chat, agent).Scan(&project); e != nil {
+		return r, errors.New("register this chat first")
+	}
+	switch q.Action {
+	case "grant", "claim", "cancel", "check", "finish":
+		return grantAction(tx, q, now)
+	case "archive", "restore":
+		res, e := tx.Exec(`INSERT INTO visibility(id,archived)
+ SELECT id,? FROM directory WHERE id=? AND (agent=? OR EXISTS(
+ SELECT 1 FROM creations WHERE child=directory.id AND sender=?))
+ ON CONFLICT(id) DO UPDATE SET archived=excluded.archived`, q.Action == "archive", q.Target, agent, q.Chat)
+		if e != nil {
+			return r, e
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return r, errors.New("select an existing chat on your platform or one you created")
+		}
+		return r, nil
+	case "origin":
+		err = tx.QueryRow("SELECT sender,child FROM creations WHERE child=?", q.Chat).Scan(&r.Message.From, &r.Message.To)
+		if errors.Is(err, sql.ErrNoRows) {
+			return r, errors.New("this chat was not created through Mandarin")
+		}
+		return r, err
+	case "inbox":
+		// Count indistinguishable deliveries before limiting the displayed page.
+		rows, e := tx.Query(`SELECT m.id,sender,dest,body,parent,m.state,coalesce(l.label,''),
+ CASE WHEN g.id IS NOT NULL THEN 'grant' WHEN w.notice IS NOT NULL THEN 'completion' ELSE 'message' END,
+ count(*) FILTER(WHERE m.state IN ('delivered','leased')) OVER (PARTITION BY l.label,body)>1
+ FROM messages m LEFT JOIN delivery_labels l ON l.id=m.id
+ LEFT JOIN grants g ON g.id=m.id LEFT JOIN completions w ON w.notice=m.id
+ WHERE dest=? ORDER BY m.rowid DESC LIMIT 30`, q.Chat)
+		if e != nil {
+			return r, e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var m protocol.Message
+			if e = rows.Scan(&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &m.Status, &m.Label, &m.Kind, &m.Ambiguous); e != nil {
+				return r, e
+			}
+			r.Inbox = append(r.Inbox, m)
+		}
+		return r, rows.Err()
+	case "status":
+		err = tx.QueryRow(`SELECT id,sender,dest,state FROM messages WHERE id=? AND (sender=? OR dest=?)`, q.Target, q.Chat, q.Chat).Scan(&r.Message.ID, &r.Message.From, &r.Message.To, &r.Message.Status)
+		return r, err
+	case "send", "reply", "delegate":
+		m := protocol.Message{From: q.Chat, To: q.Target, Text: strings.TrimSpace(q.Text), Status: "queued"}
+		if m.Text == "" || utf8.RuneCountInString(m.Text) > 4000 || strings.ContainsAny(m.Text, "\x00\x1b") {
+			return r, errors.New("expected a message of 1–4000 characters")
+		}
+		hops := 1
+		if q.Action == "reply" {
+			m.Reply = q.Target
+			if e := tx.QueryRow("SELECT sender,hops+1 FROM messages WHERE id=? AND dest=? AND state IN ('leased','delivered')", q.Target, q.Chat).Scan(&m.To, &hops); e != nil {
+				return r, errors.New("unknown incoming message")
+			}
+		}
+		var peer string
+		if e := tx.QueryRow("SELECT agent FROM directory WHERE id=? AND archived=0", m.To).Scan(&peer); e != nil || peer == agent {
+			return r, errors.New("select an active chat on the other platform")
+		}
+		// Suppress repeated sends even when a client retried after losing its response.
+		if q.Action != "delegate" {
+			err = tx.QueryRow(`SELECT id,state FROM messages WHERE id NOT IN (SELECT id FROM grants) AND sender=? AND dest=? AND body=? AND parent=? AND created>? LIMIT 1`, m.From, m.To, m.Text, m.Reply, now-30).Scan(&m.ID, &m.Status)
+			if err == nil {
+				r.Message = m
+				return r, nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return r, err
+			}
+		}
+		var minute, pair int
+		err = tx.QueryRow(`SELECT count(*) FILTER(WHERE created>?),count(*) FILTER(WHERE (sender=? AND dest=?) OR (sender=? AND dest=?))
+   FROM messages WHERE created>?`, now-60, m.From, m.To, m.To, m.From, now-600).Scan(&minute, &pair)
+		if err != nil {
+			return r, err
+		}
+		if minute >= 10 || pair >= 12 || hops > 12 {
+			return r, errors.New("conversation limit reached")
+		}
+		m.ID = "msg-" + rand.Text()[:16]
+		_, err = tx.Exec(`INSERT INTO messages(id,sender,dest,body,parent,hops,created,ready) VALUES(?,?,?,?,?,?,?,?)`, m.ID, m.From, m.To, m.Text, m.Reply, hops, now, now)
+		r.Message = m
+		return r, err
+	}
+	return r, errors.New("unknown command")
+}
+
+func expire(db *sql.DB, now time.Time) error {
+	if _, err := db.Exec("UPDATE grants SET approval='' WHERE expires<=? AND approval<>''", now.Unix()); err != nil {
+		return err
+	}
+	if _, err := db.Exec("UPDATE messages SET state='expired' WHERE state IN ('queued','leased') AND (created<=? OR id IN (SELECT id FROM grants WHERE expires<=? OR state='cancelled'))", now.Unix()-86400, now.Unix()); err != nil {
+		return err
+	}
+	_, err := db.Exec("DELETE FROM messages WHERE created<=? AND id NOT IN (SELECT id FROM grants WHERE state='active')", now.Unix()-7*86400)
+	return err
+}

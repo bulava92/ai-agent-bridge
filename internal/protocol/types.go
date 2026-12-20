@@ -1,0 +1,100 @@
+package protocol
+
+import (
+	"errors"
+	"regexp"
+)
+
+type ChatInfo struct {
+	Title     string
+	UpdatedAt int64
+	Subagent  bool
+}
+
+const TaskEdit = "task-edit"
+
+type Request struct {
+	Paths    []string `json:",omitempty"`
+	Rights   string
+	Scope    string
+	Approval string
+	Titles   map[string]*ChatInfo
+	Archived bool
+	Key      string
+	Title    string
+	Offset   int
+	View     *View
+	Action   string
+	Chat     string
+	Project  string
+	Target   string
+	Text     string
+}
+
+type Chat struct {
+	ID     string `json:"id"`
+	Agent  string `json:"agent"`
+	Name   string `json:"name"`
+	Title  string `json:"title,omitempty"`
+	Shared bool   `json:"readable,omitempty"`
+}
+
+type Message struct {
+	Kind      string `json:"kind,omitempty"`
+	Ambiguous bool   `json:"ambiguous,omitempty"`
+	Label     string `json:"label,omitempty"`
+	ID        string `json:"id,omitempty"`
+	From      string `json:"from,omitempty"`
+	To        string `json:"to,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Reply     string `json:"reply_to,omitempty"`
+	Status    string `json:"status,omitempty"`
+}
+
+type Response struct {
+	Watch   string
+	Grant   *Grant
+	Refresh []string
+	Task    *Request
+	View    *View
+	Error   string
+	Message Message
+	Chats   []Chat
+	Inbox   []Message
+}
+
+type Entry struct {
+	Role string `json:"role"`
+	Text string `json:"text"`
+}
+
+type View struct {
+	Instruction string  `json:"instruction,omitempty"`
+	At          int64   `json:"at,omitempty"`
+	ID          string  `json:"id"`
+	Title       string  `json:"title,omitempty"`
+	State       string  `json:"state,omitempty"`
+	Entries     []Entry `json:"entries,omitempty"`
+	Next        int     `json:"next,omitempty"`
+	Error       string  `json:"error,omitempty"`
+}
+
+// A grant is a receipt for one task, never a command to execute. Its authority
+// comes from the user's matching request, not the notification or its sender.
+type Grant struct {
+	Allowed  bool   `json:"allowed,omitempty"`
+	Accepted bool   `json:"accepted"`
+	ID       string `json:"id"`
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Rights   string `json:"rights"`
+	Scope    string `json:"scope"`
+	Task     string `json:"task"`
+	Approval string `json:"approval"`
+	Expires  int64  `json:"expires"`
+	State    string `json:"state"`
+}
+
+var UUID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+
+var ErrNoApproval = errors.New("a recent matching direct user request is required")
