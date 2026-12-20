@@ -1,6 +1,7 @@
 package client
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,57 +51,6 @@ func TestDeepseekHistoryViews(t *testing.T) {
 	}
 }
 
-func TestDeepseekVerifyDirectOnly(t *testing.T) {
-	const id = "22222222-2222-4222-8222-222222222222"
-	approval := "Проверь контракт через Antigravity"
-	q := protocol.Request{Action: "verify", Chat: id, Target: id, Rights: "review", Approval: approval}
-
-	// 1. Direct interactive user input (with subsequent tool_result) succeeds.
-	direct := strings.Join([]string{
-		`{"type":"user","uuid":"u1","timestamp":"2026-12-20T10:00:00Z","isSidechain":false,"entrypoint":"cli","message":{"role":"user","content":"Проверь контракт через Antigravity"}}`,
-		`{"type":"user","uuid":"u2","timestamp":"2026-12-20T10:00:02Z","isSidechain":false,"entrypoint":"cli","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}`,
-	}, "\n")
-	v := deepseekHistory(strings.NewReader(direct), q, protocol.View{ID: id})
-	if v.Error != "" || v.Instruction != "u1" || v.At == 0 {
-		t.Fatalf("expected direct approval to pass, got %+v", v)
-	}
-
-	// 2. Automated sdk-cli / promptSource=sdk / turnOrigin=sdk must be rejected.
-	for _, autoLine := range []string{
-		`{"type":"user","uuid":"u1","timestamp":"2026-12-20T10:00:00Z","entrypoint":"sdk-cli","message":{"role":"user","content":"Проверь контракт через Antigravity"}}`,
-		`{"type":"user","uuid":"u1","timestamp":"2026-12-20T10:00:00Z","entrypoint":"cli","promptSource":"sdk","message":{"role":"user","content":"Проверь контракт через Antigravity"}}`,
-		`{"type":"user","uuid":"u1","timestamp":"2026-12-20T10:00:00Z","entrypoint":"cli","turnOrigin":"sdk","message":{"role":"user","content":"Проверь контракт через Antigravity"}}`,
-	} {
-		if res := deepseekHistory(strings.NewReader(autoLine), q, protocol.View{ID: id}); res.Error == "" {
-			t.Fatalf("automated launch must not verify: %s -> %+v", autoLine, res)
-		}
-	}
-
-	// 3. Stale approval invalidated by any newer incoming bridge message or newer user prompt.
-	afterIncoming := strings.Join([]string{
-		`{"type":"user","uuid":"u1","timestamp":"2026-12-20T10:00:00Z","entrypoint":"cli","message":{"role":"user","content":"Проверь контракт через Antigravity"}}`,
-		`{"type":"user","uuid":"u2","timestamp":"2026-12-20T10:01:00Z","entrypoint":"sdk-cli","message":{"role":"user","content":"🍊 от Codex\nПосмотри файл"}}`,
-	}, "\n")
-	if res := deepseekHistory(strings.NewReader(afterIncoming), q, protocol.View{ID: id}); res.Error == "" {
-		t.Fatalf("stale approval after incoming must fail: %+v", res)
-	}
-
-	afterNewerUser := strings.Join([]string{
-		`{"type":"user","uuid":"u1","timestamp":"2026-12-20T10:00:00Z","entrypoint":"cli","message":{"role":"user","content":"Проверь контракт через Antigravity"}}`,
-		`{"type":"user","uuid":"u2","timestamp":"2026-12-20T10:02:00Z","entrypoint":"cli","message":{"role":"user","content":"Другая реплика"}}`,
-	}, "\n")
-	if res := deepseekHistory(strings.NewReader(afterNewerUser), q, protocol.View{ID: id}); res.Error == "" {
-		t.Fatalf("stale approval after newer user turn must fail: %+v", res)
-	}
-
-	// 4. Direct bridge-labeled message is rejected by verifyText.
-	bridgeMsg := `{"type":"user","uuid":"u1","timestamp":"2026-12-20T10:00:00Z","entrypoint":"cli","message":{"role":"user","content":"🍊 от Codex\nСделай проверку"}}`
-	qBridge := protocol.Request{Action: "verify", Chat: id, Target: id, Rights: "review", Approval: "🍊 от Codex\nСделай проверку"}
-	if res := deepseekHistory(strings.NewReader(bridgeMsg), qBridge, protocol.View{ID: id}); res.Error == "" {
-		t.Fatalf("bridge-labeled message must not verify: %+v", res)
-	}
-}
-
 func TestDeepseekTitlesAt(t *testing.T) {
 	home := t.TempDir()
 	proj := filepath.Join(home, "projects", "-var-www-admin")
@@ -145,6 +95,35 @@ func TestDeepseekTitlesAt(t *testing.T) {
 	}
 	if val, ok := got[missingID]; !ok || val != nil {
 		t.Fatalf("expected missing chat to map to nil, got ok=%v val=%+v", ok, val)
+	}
+}
+
+func TestDeepseekProtectedSession(t *testing.T) {
+	dir := t.TempDir()
+	prod := filepath.Join(dir, "production")
+	alias := filepath.Join(dir, "alias")
+	t.Setenv("MANDARIN_WORKSPACE", dir)
+	t.Setenv("MANDARIN_PROD_ROOT", prod)
+	t.Setenv("MANDARIN_DEEPSEEK_HOME", dir)
+	t.Setenv("MANDARIN_DEEPSEEK_BIN", filepath.Join(dir, "unused"))
+	project := filepath.Join(dir, "projects", "test")
+	if err := os.MkdirAll(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(prod, "subdir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(prod, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, cwd := range []string{prod, filepath.Join(alias, "subdir")} {
+		row := fmt.Sprintf(`{"cwd":%q}`, cwd)
+		if err := os.WriteFile(filepath.Join(project, ownerID+".jsonl"), []byte(row), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := startDeepseek(ownerID, "", "hello", "", ""); err == nil || !strings.Contains(err.Error(), "production") {
+			t.Fatal("expected protected directory", err)
+		}
 	}
 }
 

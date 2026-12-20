@@ -8,37 +8,9 @@ import (
 
 func visible(q protocol.Request, v protocol.View, entries []protocol.Entry) protocol.View {
 	switch q.Action {
-	case "cursor":
-		v.Next = len(entries)
-		return v
-	case "grant-result":
-		if q.Offset >= len(entries) || entries[q.Offset].Role != "assistant" {
-			return v
-		}
-		entries = entries[q.Offset : q.Offset+1]
-		q.Offset = 0
 	case "chat-status":
 		return v
 	case "result", "watch":
-		if q.Action == "watch" && q.Key != "" {
-			if q.Offset >= len(entries) || v.State != "idle" {
-				return v
-			}
-			// finish marks the start of the remaining turn, not the answer.
-			// Never select a reply to a new input while waiting for the final.
-			// All finish cursors in this uninterrupted run resolve to the
-			// same answer, even if an intermediate update separates them.
-			v.ReportStart = len(entries)
-			for v.ReportStart > 0 && entries[v.ReportStart-1].Role == "assistant" {
-				v.ReportStart--
-			}
-			if q.Offset < v.ReportStart {
-				v.State = "interrupted"
-				return v
-			}
-			v.Next = len(entries)
-			q.Offset = 0
-		}
 		if v.State == "idle" && len(entries) > 0 && entries[len(entries)-1].Role == "assistant" {
 			entries = entries[len(entries)-1:]
 		} else {

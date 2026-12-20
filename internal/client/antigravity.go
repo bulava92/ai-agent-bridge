@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -73,12 +72,8 @@ func agyTitles(home string, ids []string) map[string]*protocol.ChatInfo {
 func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View {
 	dec := json.NewDecoder(bufio.NewReader(r))
 	var entries []protocol.Entry
-	var question string
-	watchGrant := q.Action == "watch" && q.Key != ""
 	for {
 		var step struct {
-			CreatedAt                     string `json:"created_at"`
-			Index                         int    `json:"step_index"`
 			Type, Source, Content, Status string
 			ToolCalls                     []json.RawMessage `json:"tool_calls"`
 		}
@@ -89,41 +84,11 @@ func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View 
 		if err != nil {
 			return protocol.View{Error: "transcript unavailable"}
 		}
-		if q.Action == "verify" && step.Type != "USER_INPUT" {
-			question = ""
-			if step.Type == "SYSTEM_MESSAGE" && protocol.IncomingMessage(step.Content, true) {
-				v = protocol.View{Error: protocol.ErrNoApproval.Error()}
-			}
-			if step.Type == "PLANNER_RESPONSE" && step.Source == "MODEL" && step.Status == "DONE" && len(step.ToolCalls) == 0 {
-				question = step.Content
-			}
-			continue
-		}
-		if q.Action == "verify" {
-			v = protocol.View{Error: protocol.ErrNoApproval.Error()}
-			if step.Source != "USER_EXPLICIT" {
-				question = ""
-				continue
-			}
-		}
-		// Bridge inputs do not advance the visible cursor. Chain their identities
-		// so even two identical messages with no answer between them differ.
-		if (q.Action == "cursor" || watchGrant) && step.Type == "SYSTEM_MESSAGE" && protocol.IncomingMessage(step.Content, true) {
-			v.Boundary = protocol.Fingerprint(fmt.Sprintf("%s/%d/%s/%s", v.Boundary, step.Index, step.CreatedAt, step.Content))
-		}
 		switch {
 		case step.Type == "USER_INPUT" && step.Source == "USER_EXPLICIT":
 			v.State = "active"
 			text, ok := strings.CutPrefix(step.Content, "<USER_REQUEST>")
 			body, _, closed := strings.Cut(text, "</USER_REQUEST>")
-			if q.Action == "verify" {
-				at, e := time.Parse(time.RFC3339, step.CreatedAt)
-				if ok && closed && e == nil {
-					v = protocol.VerifyReply(q, body, question, fmt.Sprintf("%d/%s", step.Index, step.CreatedAt), at.Unix())
-				}
-				question = ""
-				continue
-			}
 			if ok && closed {
 				entries = append(entries, protocol.Entry{"user", strings.TrimSpace(body)})
 			}
@@ -137,13 +102,6 @@ func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View 
 			v.State = "failed"
 		}
 	}
-	if q.Action == "verify" {
-		return v
-	}
-	if watchGrant && q.Fingerprint != v.Boundary {
-		v.State = "interrupted"
-		return v
-	}
 	return visible(q, v, entries)
 }
 
@@ -154,11 +112,7 @@ func agyView(q protocol.Request) protocol.View {
 		}
 		return protocol.View{Model: q.Model}
 	}
-	if q.Action == "create" || q.Action == "prepare-review" {
-		if q.Action == "prepare-review" {
-			// agentapi requires a prompt and returns the UUID only after starting.
-			q.Text = "[mandarin] Служебное открытие чата. Задание придёт отдельным сообщением через Mandarin. При уведомлении хука о версии воркера выполни штатный ensure. Не начинай работу без проверки inbox, grant и claim. Не отправляй подтверждение."
-		}
+	if q.Action == "create" {
 		ctx, cancel := context.WithTimeout(context.Background(), 11*time.Second)
 		defer cancel()
 		bin := os.Getenv("MANDARIN_AGY_BIN")

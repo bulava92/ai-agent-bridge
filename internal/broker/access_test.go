@@ -33,9 +33,9 @@ func testHistoryAccess(t *testing.T, sender, recipient string) {
 	if !readable(db, b, a) || !readable(db, a, b) {
 		t.Fatal("registered history should be readable by default")
 	}
-	grant := protocol.Request{Action: "share", Chat: b, Target: a}
-	if _, err := p.query(db, sender, grant); err == nil {
-		t.Fatal("forged grant")
+	share := protocol.Request{Action: "share", Chat: b, Target: a}
+	if _, err := p.query(db, sender, share); err == nil {
+		t.Fatal("forged share")
 	}
 	dispatch := func(q protocol.Request, reply protocol.View, revoke bool) error {
 		done := make(chan error, 1)
@@ -57,9 +57,9 @@ func testHistoryAccess(t *testing.T, sender, recipient string) {
 			t.Fatal("wrong creator signature", job.Text)
 		}
 		if revoke {
-			grant := grant
-			grant.Action = "revoke"
-			if _, err := p.query(db, recipient, grant); err != nil {
+			block := share
+			block.Action = "revoke"
+			if _, err := p.query(db, recipient, block); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -85,7 +85,7 @@ func testHistoryAccess(t *testing.T, sender, recipient string) {
 	if !readable(db, child, a) || !readable(db, a, child) || readable(db, b, a) || !readable(db, b, child) {
 		t.Fatal("wrong history scope")
 	}
-	if _, err := p.query(db, recipient, grant); err != nil || !readable(db, b, a) {
+	if _, err := p.query(db, recipient, share); err != nil || !readable(db, b, a) {
 		t.Fatal("explicit share did not restore access", err)
 	}
 	if _, _, err := permission(db, recipient, protocol.Request{Action: "read", Chat: b, Target: child}); err != nil {

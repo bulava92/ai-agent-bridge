@@ -92,10 +92,6 @@ func readable(db *sql.DB, owner, reader string) bool {
 
 func (p *pending) query(db *sql.DB, agent string, q protocol.Request) (protocol.Response, error) {
 	var r protocol.Response
-	digest, err := grantResult(db, &q)
-	if err != nil {
-		return r, err
-	}
 	remote, project, err := permission(db, agent, q)
 	if err != nil {
 		return r, err
@@ -109,7 +105,7 @@ func (p *pending) query(db *sql.DB, agent string, q protocol.Request) (protocol.
 		_, err = db.Exec("INSERT OR IGNORE INTO history_blocks VALUES(?,?)", q.Chat, q.Target)
 		return r, err
 	case "create":
-		return p.create(db, agent, remote, q, nil)
+		return p.create(db, agent, remote, q)
 	case "chat-status":
 	case "read", "search", "result":
 		if !readable(db, q.Target, q.Chat) {
@@ -120,9 +116,6 @@ func (p *pending) query(db *sql.DB, agent string, q protocol.Request) (protocol.
 		}
 	default:
 		return r, errors.New("unsupported request")
-	}
-	if digest != "" {
-		q.Action = "grant-result"
 	}
 	v, err := p.ask(remote, q)
 	if err != nil {
@@ -135,9 +128,6 @@ func (p *pending) query(db *sql.DB, agent string, q protocol.Request) (protocol.
 		v.Entries = nil
 	} else if !readable(db, q.Target, q.Chat) {
 		return r, errors.New("access revoked")
-	}
-	if digest != "" && (len(v.Entries) != 1 || v.Entries[0].Role != "assistant" || protocol.Fingerprint(v.Entries[0].Text) != digest) {
-		return r, errors.New("the recorded result no longer matches the transcript")
 	}
 	r.View = &v
 	return r, nil

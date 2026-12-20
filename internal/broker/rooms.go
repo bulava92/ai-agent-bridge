@@ -35,9 +35,6 @@ const roomSchema = `
  JOIN rooms r ON r.id=p.room_id LEFT JOIN room_members m ON m.room_id=r.id AND m.chat_id=d.dest;`
 
 func roomAction(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.Response, err error) {
-	if q.Rights != "" || q.Approval != "" {
-		return r, errors.New("rooms cannot carry grants")
-	}
 	if err = tx.QueryRow("SELECT 1 FROM directory WHERE id=? AND agent=? AND archived=0", q.Chat, agent).Scan(new(int)); err != nil {
 		return r, errors.New("inactive chat")
 	}

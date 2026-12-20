@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"strconv"
@@ -17,7 +16,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create [--model MODEL] reference-UUID title prompt | create --review [--model MODEL] reference-UUID title scope task < approval | create --task-edit --key KEY [--parent ID] [--model MODEL] UUID title scope task ... | batch KEY | batch --parent ID | preflight UUID rights path task [files...] | delegate UUID rights path task < approval | grants | grant/cancel/finish ID | result ID | claim ID rights path task | check ID file...")
+		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create [--model MODEL] reference-UUID title prompt")
 	}
 	if err := protocol.LoadConfig(); err != nil {
 		return err
@@ -43,47 +42,11 @@ func run(args []string) error {
 	}
 	register := false
 	switch q.Action {
-	case "create-task":
-		if len(q.Parts) == 0 {
-			return errors.New("use create --task-edit")
-		}
-		register = true
-	case "batch":
-		if len(args) == 3 && args[1] == "--parent" && args[2] != "" {
-			q.Parent = args[2]
-		} else if len(args) == 2 && args[1] != "--parent" {
-			q.Key = args[1]
-		} else {
-			return errors.New("expected batch KEY or batch --parent ID")
-		}
 	case "room":
 		if err := client.ParseRoom(&q, args[1:]); err != nil {
 			return err
 		}
 		register = true
-	case "preflight", "delegate", "create-review", "claim":
-		if len(args) < 5 || (len(args) > 5 && q.Action != "preflight") {
-			return errors.New("expected destination or ID, rights, absolute path and one task")
-		}
-		register = true
-		q.Target, q.Rights, q.Scope, q.Text = args[1], args[2], args[3], args[4]
-		if q.Action != "claim" && !protocol.UUID.MatchString(q.Target) {
-			return errors.New("expected a recipient UUID")
-		}
-		if q.Action == "preflight" {
-			q.Paths = args[5:]
-		}
-	case "check":
-		if len(args) < 3 {
-			return errors.New("expected task ID and absolute file paths")
-		}
-		q.Target, q.Paths = args[1], args[2:]
-	case "grant", "cancel", "finish":
-		if len(args) != 2 {
-			return errors.New("expected message ID")
-		}
-		q.Target = args[1]
-
 	case "archive", "restore", "share", "revoke", "create", "chat-status", "read", "search", "result":
 		register = true
 		n := 2
@@ -101,7 +64,7 @@ func run(args []string) error {
 			q.Offset = offset
 			args = args[:n]
 		}
-		if len(args) != n || !(protocol.UUID.MatchString(args[1]) || q.Action == "result" && strings.HasPrefix(args[1], "msg-")) {
+		if len(args) != n || !protocol.UUID.MatchString(args[1]) {
 			return errors.New("expected chat UUID and command arguments")
 		}
 		q.Target = args[1]
@@ -130,11 +93,6 @@ func run(args []string) error {
 			}
 			q.Archived = true
 		}
-	case "grants":
-		register = true
-		if len(args) != 1 {
-			return errors.New("usage: mandarin grants")
-		}
 	case "health", "inbox", "origin":
 	case "register":
 		q.Text = strings.Join(args[1:], " ")
@@ -150,13 +108,6 @@ func run(args []string) error {
 	default:
 		return errors.New("unknown command")
 	}
-	if q.Action == "delegate" || q.Action == "create-review" || (q.Action == "create-task" && q.Parent == "") {
-		input, e := io.ReadAll(io.LimitReader(os.Stdin, 8193))
-		if e != nil || len(input) > 8192 {
-			return protocol.ErrNoApproval
-		}
-		q.Approval = strings.TrimSpace(string(input))
-	}
 	if register || q.Action == "send" || q.Action == "reply" || q.Action == "inbox" || q.Action == "origin" {
 		if _, err := client.Call(protocol.Request{Action: "register", Chat: q.Chat, Project: q.Project}); err != nil {
 			return err
@@ -170,12 +121,6 @@ func run(args []string) error {
 		return fmt.Errorf(`{"error":"room limit reached","retry_after":%d}`, r.RetryAfter)
 	}
 	enc := json.NewEncoder(os.Stdout)
-	if r.Batch != nil {
-		return enc.Encode(r.Batch)
-	}
-	if r.Grant != nil {
-		return enc.Encode(r.Grant)
-	}
 	if r.View != nil {
 		return enc.Encode(r.View)
 	}
@@ -191,11 +136,6 @@ func run(args []string) error {
 			r.Rooms = []protocol.Room{}
 		}
 		return enc.Encode(r.Rooms)
-	case "grants":
-		if r.Grants == nil {
-			r.Grants = []protocol.Grant{}
-		}
-		return enc.Encode(r.Grants)
 	case "list":
 		if r.Chats == nil {
 			r.Chats = []protocol.Chat{}
@@ -206,7 +146,7 @@ func run(args []string) error {
 			r.Inbox = []protocol.Message{}
 		}
 		return enc.Encode(r.Inbox)
-	case "status", "send", "reply", "take", "delegate", "origin":
+	case "status", "send", "reply", "take", "origin":
 		if q.Action != "take" {
 			r.Message.Text = ""
 		}

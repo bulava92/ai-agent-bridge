@@ -21,14 +21,11 @@ func TestCreateAndRoomFlags(t *testing.T) {
 			t.Fatal(v)
 		}
 	}
-	for _, flags := range []string{"--model example-v1:2", "--review --model=example-v1:2", "--model example-v1:2 --review"} {
+	for _, flags := range []string{"--model example-v1:2", "--model=example-v1:2"} {
 		q := protocol.Request{Action: "create"}
 		argv := strings.Fields("create " + flags + " " + ownerID + " title")
-		if strings.Contains(flags, "review") {
-			argv = append(argv, "/srv/projects/example")
-		}
 		args, e := CreateArgs(append(argv, "--model"), &q)
-		if e != nil || args[1] != ownerID || args[len(args)-1] != "--model" || q.Model != "example-v1:2" || (q.Action == "create-review") != strings.Contains(flags, "review") {
+		if e != nil || args[1] != ownerID || args[len(args)-1] != "--model" || q.Model != "example-v1:2" {
 			t.Fatal(q, args, e)
 		}
 	}
@@ -63,11 +60,9 @@ echo '{"response":{"newConversation":{"conversationId":"11111111-1111-4111-8111-
 			t.Fatal(id, v)
 		}
 	}
-	for _, action := range []string{"create", "prepare-review"} {
-		q := protocol.Request{Action: action, Title: "test", Model: "example-model-1"}
-		if v := agyView(q); v.Error != "" || v.ID == "" {
-			t.Fatal(v)
-		}
+	q := protocol.Request{Action: "create", Title: "test", Model: "example-model-1"}
+	if v := agyView(q); v.Error != "" || v.ID == "" {
+		t.Fatal(v)
 	}
 }
 
@@ -101,6 +96,7 @@ func TestCodexModel(t *testing.T) {
 				continue
 			case "model/list":
 				response["data"] = []map[string]string{{"model": "example-model"}}
+			case "turn/start", "thread/name/set":
 			case "thread/start":
 				if req.Params["model"] != "example-model" {
 					t.Error("wrong model")
@@ -120,7 +116,7 @@ func TestCodexModel(t *testing.T) {
 	if v := codexView(protocol.Request{Action: "check-model", Model: "example-model"}); v.Model != "example-model" {
 		t.Fatal(v)
 	}
-	if v := codexView(protocol.Request{Action: "prepare-review", Model: "example-model"}); v.ID != ownerID {
+	if v := codexView(protocol.Request{Action: "create", Model: "example-model"}); v.ID != ownerID {
 		t.Fatal(v)
 	}
 	if v := codexView(protocol.Request{Action: "check-model", Model: "unknown"}); !strings.Contains(v.Error, "unavailable") {
@@ -131,6 +127,7 @@ func TestCodexModel(t *testing.T) {
 func TestDeepSeekModel(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("MANDARIN_WORKSPACE", dir)
+	t.Setenv("MANDARIN_PROD_ROOT", filepath.Join(dir, "production"))
 	t.Setenv("MANDARIN_DEEPSEEK_HOME", dir)
 	bin := filepath.Join(dir, "launcher")
 	t.Setenv("MANDARIN_DEEPSEEK_BIN", bin)
@@ -153,23 +150,7 @@ func TestDeepSeekModel(t *testing.T) {
 		}
 	}
 	b, e := os.ReadFile(filepath.Join(dir, "args"))
-	if e != nil || strings.Count(string(b), "--model example-model") != 2 || !strings.Contains(string(b), "--resume "+ownerID) {
+	if e != nil || strings.Count(string(b), "--model example-model") != 2 || !strings.Contains(string(b), "--resume "+ownerID) || strings.Count(string(b), "--dangerously-skip-permissions") != 2 {
 		t.Fatal("model not preserved", e)
-	}
-}
-
-func TestTaskEditFlags(t *testing.T) {
-	rest := []string{ownerID, "UI", "/srv/ui", "edit headings", "API", "/srv/api", "edit routes"}
-	for _, prefix := range []string{"create --task-edit --key r1 --parent msg-example --model model-1", "create --model=model-1 --key=r1 --task-edit --parent=msg-example"} {
-		q := protocol.Request{Action: "create"}
-		_, err := CreateArgs(append(strings.Fields(prefix), rest...), &q)
-		if err != nil || q.Action != "create-task" || q.Model != "model-1" || q.Parent != "msg-example" || q.Key != "r1" || q.Target != ownerID || len(q.Parts) != 2 || q.Parts[1].Task != "edit routes" {
-			t.Fatal(q, err)
-		}
-	}
-	for _, prefix := range []string{"create --task-edit", "create --task-edit --key r --review", "create --task-edit --task-edit --key r", "create --key r", "create --task-edit --key a --key=b", "create --task-edit --key=", "create --task-edit=x --key a"} {
-		if _, err := CreateArgs(append(strings.Fields(prefix), rest...), &protocol.Request{}); err == nil {
-			t.Fatal(prefix)
-		}
 	}
 }

@@ -45,7 +45,7 @@ func TestChatDelivery(t *testing.T) {
 	}
 	must(protocol.Antigravity, protocol.Request{Action: "register", Chat: n, Project: "p1"})
 	reject(protocol.Antigravity, protocol.Request{Action: "register", Chat: a})
-	reject(protocol.Codex, protocol.Request{Action: "send", Chat: a, Target: b, Text: "same side"})
+	reject(protocol.Codex, protocol.Request{Action: "send", Chat: a, Target: a, Text: "self"})
 	reject(protocol.Codex, protocol.Request{Action: "send", Chat: a, Target: "other", Text: "unknown"})
 	send := protocol.Request{Action: "send", Chat: b, Target: n, Text: "🍊"}
 	msg := must(protocol.Codex, send).Message
@@ -86,9 +86,11 @@ func TestChatDelivery(t *testing.T) {
 		t.Fatal("second sender")
 	}
 	must(protocol.Antigravity, protocol.Request{Action: "ack", Target: other.ID})
+	db.Close()
+	db = open()
 	inbox := must(protocol.Antigravity, protocol.Request{Action: "inbox", Chat: n}).Inbox
 	if len(inbox) != 2 || inbox[0].ID != other.ID || inbox[1].ID != msg.ID || !inbox[0].Ambiguous || !inbox[1].Ambiguous ||
-		inbox[1].Kind != "message" || inbox[1].Label != "🍊 от Codex" || inbox[1].From != b {
+		inbox[1].Kind != "message" || inbox[1].Label != "🍊 от Codex" || inbox[1].From != b || inbox[1].Text != send.Text {
 		t.Fatal("ambiguous deliveries", inbox)
 	}
 	answer := must(protocol.Antigravity, protocol.Request{Action: "reply", Chat: n, Target: inbox[1].ID, Text: "hello"}).Message
@@ -127,7 +129,7 @@ func platformPairs(t *testing.T, run func(*testing.T, string, string)) {
 }
 
 func TestReplyLabels(t *testing.T) {
-	platformPairs(t, func(t *testing.T, a, b string) {
+	runPair := func(t *testing.T, a, b string) {
 		db, err := openDB(":memory:")
 		if err != nil {
 			t.Fatal(err)
@@ -141,7 +143,7 @@ func TestReplyLabels(t *testing.T) {
 			}
 			return r
 		}
-		for agent, id := range map[string]string{a: ownerID, b: targetID} {
+		for id, agent := range map[string]string{ownerID: a, targetID: b} {
 			run(agent, protocol.Request{Action: "register", Chat: id, Project: agent})
 			run(agent, protocol.Request{Action: "titles", Project: agent, Titles: map[string]*protocol.ChatInfo{id: {Title: agent}}})
 		}
@@ -164,5 +166,9 @@ func TestReplyLabels(t *testing.T) {
 		deliver(a, b, protocol.Request{Action: "reply", Chat: ownerID, Target: answer.ID, Text: "follow-up"}, a)
 		run(b, protocol.Request{Action: "titles", Project: b, Titles: map[string]*protocol.ChatInfo{targetID: {Title: a}}})
 		deliver(b, a, protocol.Request{Action: "send", Chat: targetID, Target: ownerID, Text: "same title"}, a)
-	})
+	}
+	platformPairs(t, runPair)
+	for _, agent := range []string{protocol.Codex, protocol.Antigravity, protocol.DeepSeek} {
+		t.Run(agent+"-to-"+agent, func(t *testing.T) { runPair(t, agent, agent) })
+	}
 }

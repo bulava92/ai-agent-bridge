@@ -68,7 +68,6 @@ func TestRooms(t *testing.T) {
 	f.deny(outsider, protocol.Request{Action: "room-history"})
 	f.deny(outsider, protocol.Request{Action: "room-send", All: true, Text: "no"})
 	f.deny(ownerID, protocol.Request{Action: "room-send", To: outsider, Text: "no"})
-	f.deny(ownerID, protocol.Request{Action: "room-send", All: true, Text: "no", Rights: "review"})
 	f.deny(targetID, protocol.Request{Action: "room-close"})
 	f.deny(ownerID, protocol.Request{Action: "room-leave"})
 	send := protocol.Request{Action: "room-send", To: otherChat, Text: "one", Key: "k"}
@@ -95,7 +94,7 @@ func TestRooms(t *testing.T) {
 			f.run(id, protocol.Request{Action: "ack", Target: m.ID})
 			m = f.run(id, take).Message
 		}
-		if m.Text != "correction" || m.To != id || m.ID != two.Deliveries[id] || !protocol.IncomingMessage(m.Label+"\n"+m.Text, false) {
+		if m.Text != "correction" || m.To != id || m.ID != two.Deliveries[id] || m.Label != protocol.MessageLabel(protocol.Codex, fmt.Sprintf("Комната «Review» · %s #2 · %s", f.id[5:11], ownerID[:8])) {
 			t.Fatal(m)
 		}
 		f.run(id, protocol.Request{Action: "ack", Target: m.ID})
@@ -118,7 +117,6 @@ func TestRooms(t *testing.T) {
 	if f.run(ownerID, protocol.Request{Action: "send", Target: targetID, Text: "correction"}).Message.ID == two.Deliveries[targetID] {
 		t.Fatal("dedup mixed channels")
 	}
-	f.deny(ownerID, protocol.Request{Action: "send", Target: otherChat, Text: "same platform"})
 	second := f.run(ownerID, protocol.Request{Action: "room-create", Title: "Review", Members: []string{targetID}}).Room
 	f.deny(ownerID, protocol.Request{Action: "room-send", Target: second.ID, Parent: two.ID, All: true, Text: "wrong room"})
 }

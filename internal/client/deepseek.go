@@ -114,7 +114,7 @@ func DeepSeekWorker() error {
 			time.Sleep(2 * time.Second)
 		default:
 			m := r.Message
-			if err := startDeepseek(m.To, m.StartTitle, protocol.MessageBody(m.Label, m.Text), m.ID, m.Model); err != nil {
+			if err := startDeepseek(m.To, "", protocol.MessageBody(m.Label, m.Text), m.ID, m.Model); err != nil {
 				log.Printf("deepseek %s: %v", m.ID, err)
 				deepseekReceipt(m.ID, false)
 			}
@@ -162,7 +162,8 @@ func deepseekReceived(path string, offset int64, text string) bool {
 func startDeepseek(id, title, text, delivery, model string) error {
 	var path string
 	var offset int64
-	cwd := os.Getenv("MANDARIN_WORKSPACE")
+	workspace := os.Getenv("MANDARIN_WORKSPACE")
+	cwd := workspace
 	args := []string{"-p", "--output-format", "json"}
 	if model != "" {
 		if !protocol.ModelID.MatchString(model) {
@@ -185,13 +186,26 @@ func startDeepseek(id, title, text, delivery, model string) error {
 		}
 		args = append(args, "--resume", id)
 	}
+	// A saved session can have a different working directory from the worker.
+	prod := os.Getenv("MANDARIN_PROD_ROOT")
+	inProd := func(dir string) bool { return dir == prod || strings.HasPrefix(dir, prod+"/") }
+	if inProd(filepath.Clean(cwd)) {
+		return errors.New("automatic delivery cannot start in production")
+	}
+	cwd, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return errors.New("session directory unavailable")
+	}
+	if inProd(cwd) {
+		return errors.New("automatic delivery cannot start in production")
+	}
 	if !deepseekRuns.tryStart(id, title) {
 		return errors.New("deepseek session or worker busy")
 	}
 
-	// Allow DEV tools unattended in headless DeepSeek sessions; OS user isolation
-	// (NoNewPrivileges=yes) and PreToolUse hooks remain enforced by the environment.
-	args = append(args, "--dangerously-skip-permissions")
+	if cwd == workspace || strings.HasPrefix(cwd, workspace+"/") {
+		args = append(args, "--dangerously-skip-permissions")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), deepseekRunLimit)
 	cmd := exec.CommandContext(ctx, os.Getenv("MANDARIN_DEEPSEEK_BIN"), args...)
 	cmd.Dir = cwd
@@ -240,11 +254,8 @@ func startDeepseek(id, title, text, delivery, model string) error {
 }
 
 func deepseekView(q protocol.Request) protocol.View {
-	if q.Action == "create" || q.Action == "prepare-review" {
+	if q.Action == "create" {
 		id := googleuuid.NewString()
-		if q.Action == "prepare-review" {
-			return protocol.View{ID: id}
-		}
 		if err := startDeepseek(id, q.Title, q.Text, "", q.Model); err != nil {
 			return protocol.View{Error: err.Error()}
 		}
@@ -253,16 +264,10 @@ func deepseekView(q protocol.Request) protocol.View {
 	if q.Action == "watch" && deepseekRuns.isActive(q.Target) {
 		return protocol.View{}
 	}
-	if q.Action == "verify" && deepseekRuns.isActive(q.Target) {
-		return protocol.View{Error: protocol.ErrNoApproval.Error()}
-	}
 
 	meta, hasMeta := deepseekRuns.lastMeta(q.Target)
 	path := findDeepseekTranscript(deepseekHome(), q.Target)
 	if path == "" {
-		if q.Action == "verify" {
-			return protocol.View{Error: protocol.ErrNoApproval.Error()}
-		}
 		if hasMeta {
 			return protocol.View{ID: q.Target, Title: meta.title, State: meta.state}
 		}
@@ -271,24 +276,15 @@ func deepseekView(q protocol.Request) protocol.View {
 
 	f, err := os.Open(path)
 	if err != nil {
-		if q.Action == "verify" {
-			return protocol.View{Error: protocol.ErrNoApproval.Error()}
-		}
 		return protocol.View{Error: "no local transcript"}
 	}
 	defer f.Close()
 
 	base := protocol.View{ID: q.Target, State: "unknown"}
-	if q.Action == "watch" && q.Key != "" && hasMeta {
-		base.State = meta.state
-	}
 	if hasMeta && meta.title != "" {
 		base.Title = meta.title
 	}
 	v := deepseekHistory(f, q, base)
-	if q.Action == "verify" {
-		return v
-	}
 	if deepseekRuns.isActive(q.Target) {
 		v.State = "active"
 		if q.Action == "result" || q.Action == "watch" {
@@ -301,17 +297,12 @@ func deepseekView(q protocol.Request) protocol.View {
 }
 
 type deepseekRecord struct {
-	Type         string `json:"type"`
-	UUID         string `json:"uuid"`
-	Timestamp    string `json:"timestamp"`
-	IsSidechain  bool   `json:"isSidechain"`
-	IsMeta       bool   `json:"isMeta"`
-	Entrypoint   string `json:"entrypoint"`
-	PromptSource string `json:"promptSource"`
-	TurnOrigin   string `json:"turnOrigin"`
-	CustomTitle  string `json:"customTitle"`
-	Summary      string `json:"summary"`
-	Message      struct {
+	Type        string `json:"type"`
+	IsSidechain bool   `json:"isSidechain"`
+	IsMeta      bool   `json:"isMeta"`
+	CustomTitle string `json:"customTitle"`
+	Summary     string `json:"summary"`
+	Message     struct {
 		Role       string          `json:"role"`
 		Content    json.RawMessage `json:"content"`
 		StopReason string          `json:"stop_reason"`
@@ -355,34 +346,10 @@ func extractDeepseekText(raw json.RawMessage) (string, bool) {
 	return "", false
 }
 
-func isAutomatedDeepseekUser(rec deepseekRecord) bool {
-	ep := strings.ToLower(strings.TrimSpace(rec.Entrypoint))
-	ps := strings.ToLower(strings.TrimSpace(rec.PromptSource))
-	to := strings.ToLower(strings.TrimSpace(rec.TurnOrigin))
-	if ep != "cli" || rec.UUID == "" || rec.Message.Role != "user" {
-		return true
-	}
-	if strings.HasPrefix(ps, "sdk") || ps == "hook" || ps == "system" {
-		return true
-	}
-	if strings.HasPrefix(to, "sdk") || to == "hook" || to == "system" {
-		return true
-	}
-	return false
-}
-
 func deepseekHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View {
 	dec := json.NewDecoder(bufio.NewReader(r))
 	var entries []protocol.Entry
-	var summaryTitle, question string
-	grantWatch := q.Action == "watch" && q.Key != ""
-	// A partial text block without a stop reason is conclusive only when
-	// our worker has already observed the process exit successfully.
-	allowMissingStop := !grantWatch || v.State == "idle"
-
-	if q.Action == "verify" {
-		v = protocol.View{Error: protocol.ErrNoApproval.Error()}
-	}
+	var summaryTitle string
 
 	for {
 		var rec deepseekRecord
@@ -397,8 +364,6 @@ func deepseekHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.
 			continue
 		}
 
-		previous := question
-		question = ""
 		switch rec.Type {
 		case "custom-title":
 			if t := strings.TrimSpace(rec.CustomTitle); t != "" {
@@ -415,52 +380,26 @@ func deepseekHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.
 			text, _ := extractDeepseekText(rec.Message.Content)
 			if text == "" {
 				// Tool result or non-text user payload inside an active turn.
-				if q.Action != "verify" {
-					v.State = "active"
-				}
-				continue
-			}
-			if q.Action == "verify" {
-				// Any newer text input invalidates previous approvals.
-				v = protocol.View{Error: protocol.ErrNoApproval.Error()}
-				if isAutomatedDeepseekUser(rec) {
-					continue
-				}
-				at, e := time.Parse(time.RFC3339, rec.Timestamp)
-				if e != nil {
-					continue
-				}
-				v = protocol.VerifyReply(q, text, previous, rec.UUID, at.Unix())
+				v.State = "active"
 				continue
 			}
 			v.State = "active"
 			entries = append(entries, protocol.Entry{Role: "user", Text: text})
 		case "assistant":
 			text, hasToolUse := extractDeepseekText(rec.Message.Content)
-			if q.Action == "verify" {
-				if !hasToolUse && rec.Message.StopReason == "end_turn" {
-					question = text
-				}
-				continue
-			}
 			if hasToolUse || rec.Message.StopReason == "tool_use" {
 				v.State = "active"
 				continue
 			}
 			if text != "" {
 				entries = append(entries, protocol.Entry{Role: "assistant", Text: text})
-				if rec.Message.StopReason == "end_turn" || rec.Message.StopReason == "" && allowMissingStop {
+				if rec.Message.StopReason == "end_turn" || rec.Message.StopReason == "" {
 					v.State = "idle"
-				} else if grantWatch {
-					v.State = "active"
 				}
 			}
 		}
 	}
 
-	if q.Action == "verify" {
-		return v
-	}
 	if v.Title == "" && summaryTitle != "" {
 		v.Title = summaryTitle
 	}
@@ -500,10 +439,8 @@ func deepseekSessionCWD(path string) string {
 		if err := dec.Decode(&rec); err != nil {
 			break
 		}
-		if rec.CWD != "" && filepath.IsAbs(rec.CWD) {
-			if info, err := os.Stat(rec.CWD); err == nil && info.IsDir() {
-				return rec.CWD
-			}
+		if filepath.IsAbs(rec.CWD) {
+			return rec.CWD
 		}
 	}
 	return ""

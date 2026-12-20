@@ -30,7 +30,7 @@ func TestConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	label := MessageLabel(Codex, "Review")
-	if label != "🍊 от Reviewer · Review" || !IncomingMessage(label+"\nOK", false) || IncomingMessage("«"+label+"»", false) {
+	if label != "🍊 от Reviewer · Review" {
 		t.Fatal("custom signature")
 	}
 	for _, invalid := range []string{
