@@ -73,6 +73,7 @@ func agyTitles(home string, ids []string) map[string]*protocol.ChatInfo {
 func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View {
 	dec := json.NewDecoder(bufio.NewReader(r))
 	var entries []protocol.Entry
+	watchGrant := q.Action == "watch" && q.Key != ""
 	for {
 		var step struct {
 			CreatedAt                     string `json:"created_at"`
@@ -96,11 +97,10 @@ func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View 
 			}
 			v = protocol.View{Error: protocol.ErrNoApproval.Error()}
 		}
-		// Incoming bridge messages start new work but are not visible user entries.
-		if q.Action == "watch" && q.Key != "" && len(entries) > q.Offset &&
-			step.Type == "SYSTEM_MESSAGE" && protocol.IncomingMessage(step.Content, true) {
-			v.State = "interrupted"
-			return v
+		// Bridge inputs do not advance the visible cursor. Chain their identities
+		// so even two identical messages with no answer between them differ.
+		if (q.Action == "cursor" || watchGrant) && step.Type == "SYSTEM_MESSAGE" && protocol.IncomingMessage(step.Content, true) {
+			v.Boundary = protocol.Fingerprint(fmt.Sprintf("%s/%d/%s/%s", v.Boundary, step.Index, step.CreatedAt, step.Content))
 		}
 		switch {
 		case step.Type == "USER_INPUT" && step.Source == "USER_EXPLICIT":
@@ -128,6 +128,10 @@ func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View 
 		}
 	}
 	if q.Action == "verify" {
+		return v
+	}
+	if watchGrant && q.Fingerprint != v.Boundary {
+		v.State = "interrupted"
 		return v
 	}
 	return visible(q, v, entries)

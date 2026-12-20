@@ -20,6 +20,7 @@ func Call(q protocol.Request) (protocol.Response, error) {
 			return r, errors.New("cannot locate the final response in this chat")
 		}
 		q.Offset = cursor.Next
+		q.Fingerprint = cursor.Boundary
 	}
 	c, err := net.DialTimeout("unix", protocol.SocketPath(), 2*time.Second)
 	if err != nil {
@@ -46,7 +47,7 @@ func Call(q protocol.Request) (protocol.Response, error) {
 			return Call(protocol.Request{Action: "complete", Key: r.Task.Key, Project: q.Project, View: &v})
 		}
 		if r.Watch != "" {
-			v := execute(protocol.Request{Action: "watch", Chat: r.Watch, Target: r.Watch, Offset: r.Offset, Key: r.WatchGrant})
+			v := execute(protocol.Request{Action: "watch", Chat: r.Watch, Target: r.Watch, Offset: r.Offset, Key: r.WatchGrant, Fingerprint: r.WatchBoundary})
 			if state := completionState(r.Watch, v); state != "" {
 				done := protocol.Request{Action: "finished", Project: q.Project, Target: r.Watch, Text: state, Key: r.WatchGrant}
 				if r.WatchGrant != "" && state == "ready" {

@@ -8,8 +8,9 @@ import (
 	"mandarin/internal/protocol"
 )
 
-// The result stays in the executor's transcript. Store only its position
-// and fingerprint so that a later turn cannot replace the answer.
+// Until notice is set, position and fingerprint describe the finish cursor.
+// notifyGrant atomically replaces them with the pinned answer's index and
+// digest. Only rows with a notice can be read as results.
 const grantResultSchema = `
  CREATE TABLE IF NOT EXISTS grant_results(
  grant_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,
@@ -30,8 +31,8 @@ const grantSource = ` FROM grant_results w JOIN messages m ON m.id=w.grant_id
  AND NOT EXISTS(SELECT 1 FROM history_blocks WHERE owner=m.dest AND reader=m.sender)`
 
 func nextGrantWatch(tx *sql.Tx, agent, project string, now int64, r *protocol.Response) error {
-	err := tx.QueryRow(`SELECT w.grant_id,m.dest,w.position`+grantSource+`
- AND w.ready<=? AND w.closed>? ORDER BY w.ready,w.rowid LIMIT 1`, agent, project, now, now-86400).Scan(&r.WatchGrant, &r.Watch, &r.Offset)
+	err := tx.QueryRow(`SELECT w.grant_id,m.dest,w.position,coalesce(w.fingerprint,'')`+grantSource+`
+ AND w.ready<=? AND w.closed>? ORDER BY w.ready,w.rowid LIMIT 1`, agent, project, now, now-86400).Scan(&r.WatchGrant, &r.Watch, &r.Offset, &r.WatchBoundary)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

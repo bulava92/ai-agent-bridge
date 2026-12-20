@@ -88,6 +88,9 @@ func TestGrantLifecycle(t *testing.T) {
 			t.Fatal("missing claim")
 		}
 		finish := protocol.Request{Action: "finish", Chat: targetID, Target: id, Offset: 4}
+		if peer == protocol.Antigravity {
+			finish.Fingerprint = protocol.Fingerprint("original input")
+		}
 		now += grantWindow + 1
 		claimed := list(peer, targetID)[0]
 		completed := run(peer, finish)
@@ -113,8 +116,12 @@ func TestGrantLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if watch := run(peer, take); watch.WatchGrant != id || watch.Watch != targetID || watch.Offset != 4 {
+		if watch := run(peer, take); watch.WatchGrant != id || watch.Watch != targetID || watch.Offset != 4 || watch.WatchBoundary != finish.Fingerprint {
 			t.Fatal("lost watch", watch)
+		}
+		pendingResult := protocol.Request{Action: "result", Chat: ownerID, Target: id}
+		if _, err := grantResult(db, &pendingResult); err == nil {
+			t.Fatal("pending boundary was treated as a completed answer")
 		}
 		done := protocol.Request{Action: "finished", Project: peer, Key: id, Text: "ready", Target: targetID, Fingerprint: protocol.Fingerprint("answer")}
 		done.Offset = 3

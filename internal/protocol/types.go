@@ -53,18 +53,19 @@ type Message struct {
 }
 
 type Response struct {
-	Watch      string
-	WatchGrant string
-	Offset     int
-	Grants     []Grant
-	Grant      *Grant
-	Refresh    []string
-	Task       *Request
-	View       *View
-	Error      string
-	Message    Message
-	Chats      []Chat
-	Inbox      []Message
+	Watch         string
+	WatchGrant    string
+	WatchBoundary string `json:",omitempty"`
+	Offset        int
+	Grants        []Grant
+	Grant         *Grant
+	Refresh       []string
+	Task          *Request
+	View          *View
+	Error         string
+	Message       Message
+	Chats         []Chat
+	Inbox         []Message
 }
 
 type Entry struct {
@@ -73,6 +74,7 @@ type Entry struct {
 }
 
 type View struct {
+	Boundary    string  `json:"-"`
 	Instruction string  `json:"instruction,omitempty"`
 	At          int64   `json:"at,omitempty"`
 	ID          string  `json:"id"`

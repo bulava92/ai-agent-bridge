@@ -140,3 +140,35 @@ func TestGrantFinalAcrossAdapters(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityGrantBoundary(t *testing.T) {
+	base := protocol.View{ID: targetID}
+	incoming := `{"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"[Message] same text"}`
+	tool := `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"progress","tool_calls":[{}]}`
+	final := `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"final"}`
+	for _, prefix := range []string{"", final} {
+		before := prefix + incoming + tool
+		cursor := agyHistory(strings.NewReader(before), protocol.Request{Action: "cursor"}, base)
+		q := protocol.Request{Action: "watch", Key: "msg-example", Offset: cursor.Next, Fingerprint: cursor.Boundary}
+		if len(q.Fingerprint) != 64 {
+			t.Fatal("missing cursor boundary")
+		}
+		if got := agyHistory(strings.NewReader(before+tool), q, base); completionState(targetID, got) != "" {
+			t.Fatal("tool step changed the boundary", got)
+		}
+		after := before + `{"type":"SYSTEM_MESSAGE","content":"routine status"}` + final
+		if got := agyHistory(strings.NewReader(after), q, base); completionState(targetID, got) != "ready" || got.Next != cursor.Next+1 {
+			t.Fatal("original input or status blocked the final answer", got)
+		}
+		pinned := protocol.Request{Action: "grant-result", Offset: cursor.Next}
+		if got := agyHistory(strings.NewReader(after+incoming), pinned, base); len(got.Entries) != 1 || got.Entries[0].Text != "final" {
+			t.Fatal("changed the visible index of a pinned answer", got)
+		}
+		for _, suffix := range []string{incoming, tool + incoming + final} {
+			got := agyHistory(strings.NewReader(before+suffix), q, base)
+			if completionState(targetID, got) != "interrupted" || len(got.Entries) != 0 {
+				t.Fatalf("crossed an incoming message before the first answer: %+v", got)
+			}
+		}
+	}
+}

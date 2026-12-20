@@ -238,6 +238,9 @@ func grantAction(tx *sql.Tx, q protocol.Request, now int64) (protocol.Response, 
 		}
 		g.State = "cancelled"
 	case "finish":
+		if q.Fingerprint != "" && len(q.Fingerprint) != 64 {
+			return protocol.Response{}, errors.New("invalid grant boundary")
+		}
 		if (!active && previous != "claimed") || q.Chat != g.To || q.Offset < 0 {
 			return protocol.Response{}, errors.New("only the recipient can finish accepted work")
 		}
@@ -253,8 +256,8 @@ func grantAction(tx *sql.Tx, q protocol.Request, now int64) (protocol.Response, 
 		return protocol.Response{}, errors.New("grant no longer available")
 	}
 	if q.Action == "finish" {
-		_, err = tx.Exec(`INSERT INTO grant_results(grant_id,position,closed,ready)
- SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM history_blocks WHERE owner=? AND reader=?)`, g.ID, q.Offset, now, now, g.To, g.From)
+		_, err = tx.Exec(`INSERT INTO grant_results(grant_id,position,closed,ready,fingerprint)
+ SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM history_blocks WHERE owner=? AND reader=?)`, g.ID, q.Offset, now, now, q.Fingerprint, g.To, g.From)
 		if err != nil {
 			return protocol.Response{}, err
 		}
