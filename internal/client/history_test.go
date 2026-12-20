@@ -95,13 +95,48 @@ func TestGrantCursor(t *testing.T) {
 	if completionState(ownerID, visible(q, v, entries)) != "interrupted" {
 		t.Fatal("unrelated turn")
 	}
-	entries[1] = protocol.Entry{Role: "assistant", Text: "new"}
-	entries = append(entries, protocol.Entry{Role: "assistant", Text: "later"})
-	for _, action := range []string{"watch", "grant-result"} {
-		q.Action = action
-		result := visible(q, v, entries)
-		if len(result.Entries) != 1 || result.Entries[0].Text != "new" {
-			t.Fatal(result)
+	entries[1] = protocol.Entry{Role: "assistant", Text: "progress"}
+	if got := visible(q, protocol.View{ID: ownerID, State: "active"}, entries); len(got.Entries) != 0 {
+		t.Fatal("premature result", got)
+	}
+	entries = append(entries, protocol.Entry{Role: "assistant", Text: "final"})
+	answer := visible(q, v, entries)
+	if answer.Next != 3 || len(answer.Entries) != 1 || answer.Entries[0].Text != "final" {
+		t.Fatal("wrong answer or position", answer)
+	}
+	entries = append(entries, protocol.Entry{Role: "user", Text: "unrelated"}, protocol.Entry{Role: "assistant", Text: "later"})
+	if got := visible(q, v, entries); completionState(ownerID, got) != "interrupted" {
+		t.Fatal("crossed a user input", got)
+	}
+	q.Action, q.Offset = "grant-result", answer.Next-1
+	if got := visible(q, v, entries); len(got.Entries) != 1 || got.Entries[0].Text != "final" {
+		t.Fatal("lost pinned result", got)
+	}
+}
+
+func TestGrantFinalAcrossAdapters(t *testing.T) {
+	q := protocol.Request{Action: "watch", Key: "msg-example"}
+	base := protocol.View{ID: targetID}
+	var th thread
+	if err := json.Unmarshal([]byte(`{"status":{"type":"idle"},"turns":[{"status":"completed","items":[
+ {"type":"agentMessage","text":"progress"},
+ {"type":"agentMessage","phase":"final_answer","text":"final"}]}]}`), &th); err != nil {
+		t.Fatal(err)
+	}
+	th.ID = targetID
+	agy := `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"progress"}`
+	final := `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"final"}`
+	if got := agyHistory(strings.NewReader(agy+`{"type":"SYSTEM_MESSAGE","content":"[Message]"}`+final), q, base); got.State != "interrupted" {
+		t.Fatal("crossed a bridge message", got)
+	}
+	mei := `{"type":"assistant","message":{"content":"progress","stop_reason":null}}`
+	if got := deepseekHistory(strings.NewReader(mei), q, base); completionState(targetID, got) != "" {
+		t.Fatal("partial text", got)
+	}
+	mei += `{"type":"assistant","message":{"content":"final","stop_reason":"end_turn"}}`
+	for _, got := range []protocol.View{th.view(q), agyHistory(strings.NewReader(agy+final), q, base), deepseekHistory(strings.NewReader(mei), q, base)} {
+		if completionState(targetID, got) != "ready" || got.Next != 2 || got.Entries[0].Text != "final" {
+			t.Fatal("wrong final answer", got)
 		}
 	}
 }

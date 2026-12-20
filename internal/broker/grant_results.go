@@ -44,7 +44,8 @@ func nextGrantWatch(tx *sql.Tx, agent, project string, now int64, r *protocol.Re
 
 func notifyGrant(tx *sql.Tx, agent string, q protocol.Request, now int64) error {
 	var title string
-	err := tx.QueryRow(`SELECT coalesce((SELECT title FROM titles WHERE id=m.dest),'')`+grantSource+` AND w.grant_id=? AND m.dest=?`, agent, q.Project, q.Key, q.Target).Scan(&title)
+	var position int
+	err := tx.QueryRow(`SELECT w.position,coalesce((SELECT title FROM titles WHERE id=m.dest),'')`+grantSource+` AND w.grant_id=? AND m.dest=?`, agent, q.Project, q.Key, q.Target).Scan(&position, &title)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -57,6 +58,10 @@ func notifyGrant(tx *sql.Tx, agent string, q protocol.Request, now int64) error 
 	}
 	switch q.Text {
 	case "ready":
+		if q.Offset < position {
+			return errors.New("answer precedes finish")
+		}
+		position = q.Offset
 		if len(q.Fingerprint) != 64 {
 			return errors.New("missing result fingerprint")
 		}
@@ -70,7 +75,7 @@ func notifyGrant(tx *sql.Tx, agent string, q protocol.Request, now int64) error 
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("UPDATE grant_results SET notice=?, fingerprint=? WHERE grant_id=?", r.Message.ID, q.Fingerprint, q.Key)
+	_, err = tx.Exec("UPDATE grant_results SET position=?, notice=?, fingerprint=? WHERE grant_id=?", position, r.Message.ID, q.Fingerprint, q.Key)
 	return err
 }
 

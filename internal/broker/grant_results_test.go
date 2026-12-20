@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -39,6 +40,9 @@ func TestGrantLifecycle(t *testing.T) {
 				if job := p.poll(peer, peer); job != nil {
 					if job.Action != action || job.Target != targetID || job.Approval != "" || job.Text != "" {
 						t.Fatal("unexpected worker request", job)
+					}
+					if action == "grant-result" && job.Offset != 6 {
+						t.Fatal("result not pinned to final answer", job.Offset)
 					}
 					if e := p.complete(peer, protocol.Request{Project: peer, Key: job.Key, View: &answer}); e != nil {
 						t.Fatal(e)
@@ -79,13 +83,28 @@ func TestGrantLifecycle(t *testing.T) {
 		take := protocol.Request{Action: "take", Project: peer}
 		run(peer, take)
 		run(peer, protocol.Request{Action: "ack", Target: id})
-		run(peer, protocol.Request{Action: "claim", Chat: targetID, Target: id, Rights: q.Rights, Scope: q.Scope, Text: q.Text})
+		claim := run(peer, protocol.Request{Action: "claim", Chat: targetID, Target: id, Rights: q.Rights, Scope: q.Scope, Text: q.Text})
 		if list(sender, ownerID)[0].State != "claimed" {
 			t.Fatal("missing claim")
 		}
 		finish := protocol.Request{Action: "finish", Chat: targetID, Target: id, Offset: 4}
 		now += grantWindow + 1
-		run(peer, finish)
+		claimed := list(peer, targetID)[0]
+		completed := run(peer, finish)
+		for _, g := range []protocol.Grant{*claim.Grant, claimed, *completed.Grant} {
+			data, err := json.Marshal(g)
+			var fields map[string]any
+			if err != nil || json.Unmarshal(data, &fields) != nil {
+				t.Fatal("invalid grant JSON")
+			}
+			accepted, present := fields["accepted"]
+			if present != g.Accepted || present && accepted != true {
+				t.Fatal("unexpected accepted field", string(data))
+			}
+		}
+		if !claim.Grant.Accepted || claimed.Accepted || completed.Grant.Accepted {
+			t.Fatal("only a fresh claim may be accepted")
+		}
 		if _, e = handle(db, peer, finish, now); e == nil || len(list(peer, targetID)) > 0 {
 			t.Fatal("repeated finish or retained active grant")
 		}
@@ -98,7 +117,13 @@ func TestGrantLifecycle(t *testing.T) {
 			t.Fatal("lost watch", watch)
 		}
 		done := protocol.Request{Action: "finished", Project: peer, Key: id, Text: "ready", Target: targetID, Fingerprint: protocol.Fingerprint("answer")}
+		done.Offset = 3
+		if _, e = handle(db, peer, done, now); e == nil {
+			t.Fatal("pinned answer before finish")
+		}
+		done.Offset = 6
 		run(peer, done)
+		done.Offset = 7
 		run(peer, done)
 		in := run(sender, protocol.Request{Action: "inbox", Chat: ownerID}).Inbox
 		if len(in) != 1 || in[0].Kind != "grant-completion" || in[0].Reply != id || in[0].From != targetID {

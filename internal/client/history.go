@@ -24,13 +24,16 @@ func visible(q protocol.Request, v protocol.View, entries []protocol.Entry) prot
 			if q.Offset >= len(entries) || v.State != "idle" {
 				return v
 			}
-			if entries[q.Offset].Role != "assistant" {
-				v.State = "interrupted"
-				return v
+			// finish marks the start of the remaining turn, not the answer.
+			// Never select a reply to a new input while waiting for the final.
+			for _, e := range entries[q.Offset:] {
+				if e.Role != "assistant" {
+					v.State = "interrupted"
+					return v
+				}
 			}
-			entries = entries[q.Offset : q.Offset+1]
+			v.Next = len(entries)
 			q.Offset = 0
-			break
 		}
 		if v.State == "idle" && len(entries) > 0 && entries[len(entries)-1].Role == "assistant" {
 			entries = entries[len(entries)-1:]

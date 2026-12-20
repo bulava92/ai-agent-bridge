@@ -266,6 +266,9 @@ func deepseekView(q protocol.Request) protocol.View {
 	defer f.Close()
 
 	base := protocol.View{ID: q.Target, State: "unknown"}
+	if q.Action == "watch" && q.Key != "" && hasMeta {
+		base.State = meta.state
+	}
 	if hasMeta && meta.title != "" {
 		base.Title = meta.title
 	}
@@ -359,6 +362,10 @@ func deepseekHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.
 	dec := json.NewDecoder(bufio.NewReader(r))
 	var entries []protocol.Entry
 	var summaryTitle string
+	grantWatch := q.Action == "watch" && q.Key != ""
+	// A partial text block without a stop reason is conclusive only when
+	// our worker has already observed the process exit successfully.
+	allowMissingStop := !grantWatch || v.State == "idle"
 
 	if q.Action == "verify" {
 		v = protocol.View{Error: protocol.ErrNoApproval.Error()}
@@ -424,8 +431,10 @@ func deepseekHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.
 			}
 			if text != "" {
 				entries = append(entries, protocol.Entry{Role: "assistant", Text: text})
-				if rec.Message.StopReason == "" || rec.Message.StopReason == "end_turn" {
+				if rec.Message.StopReason == "end_turn" || rec.Message.StopReason == "" && allowMissingStop {
 					v.State = "idle"
+				} else if grantWatch {
+					v.State = "active"
 				}
 			}
 		}

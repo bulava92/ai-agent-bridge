@@ -87,7 +87,7 @@ type View struct {
 // comes from the user's matching request, not the notification or its sender.
 type Grant struct {
 	Allowed  bool   `json:"allowed,omitempty"`
-	Accepted bool   `json:"accepted"`
+	Accepted bool   `json:"accepted,omitempty"`
 	ID       string `json:"id"`
 	From     string `json:"from"`
 	To       string `json:"to"`

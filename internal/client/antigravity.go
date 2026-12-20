@@ -96,6 +96,12 @@ func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View 
 			}
 			v = protocol.View{Error: protocol.ErrNoApproval.Error()}
 		}
+		// Incoming bridge messages start new work but are not visible user entries.
+		if q.Action == "watch" && q.Key != "" && len(entries) > q.Offset &&
+			step.Type == "SYSTEM_MESSAGE" && protocol.IncomingMessage(step.Content, true) {
+			v.State = "interrupted"
+			return v
+		}
 		switch {
 		case step.Type == "USER_INPUT" && step.Source == "USER_EXPLICIT":
 			v.State = "active"

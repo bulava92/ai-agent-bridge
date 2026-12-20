@@ -50,6 +50,7 @@ func Call(q protocol.Request) (protocol.Response, error) {
 			if state := completionState(r.Watch, v); state != "" {
 				done := protocol.Request{Action: "finished", Project: q.Project, Target: r.Watch, Text: state, Key: r.WatchGrant}
 				if r.WatchGrant != "" && state == "ready" {
+					done.Offset = v.Next - 1
 					done.Fingerprint = protocol.Fingerprint(v.Entries[0].Text)
 				}
 				if _, err := Call(done); err != nil {
