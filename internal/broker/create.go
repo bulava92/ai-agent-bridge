@@ -20,17 +20,16 @@ func (p *pending) create(db *sql.DB, who, remote actor, q protocol.Request) (pro
 	if err := p.checkModel(remote, &q); err != nil {
 		return r, err
 	}
-	// Reserve before dispatch, including on ambiguous delivery. A child can't
-	// recursively create additional chats.
+	// Reserve before dispatch, including on ambiguous delivery.
 	now := time.Now().Unix()
 	res, e := db.Exec(`INSERT INTO creations(sender,created)
   SELECT ?,? WHERE (SELECT count(*) FROM creations WHERE created>?)<5
-  AND NOT EXISTS (SELECT 1 FROM creations WHERE (sender=? AND created>?) OR child=?)`, q.Chat, now, now-600, q.Chat, now-30, q.Chat)
+  AND NOT EXISTS (SELECT 1 FROM creations WHERE sender=? AND created>?)`, q.Chat, now, now-600, q.Chat, now-30)
 	if e != nil {
 		return r, e
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return r, errors.New("creation rate limit or nested creation denied")
+		return r, errors.New("creation rate limit exceeded")
 	}
 	key, _ := res.LastInsertId()
 	v, e := p.startChat(db, who, remote, q)

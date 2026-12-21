@@ -112,7 +112,21 @@ func testHistoryAccess(t *testing.T, sender, recipient string) {
 		t.Fatal("missing child title before refresh", delivery.Message.Label, err)
 	}
 	create.Chat, create.Target = child, a
+	const grandchild = "44444444-4444-4444-8444-444444444444"
+	go func() {
+		for {
+			if job := p.poll(local(sender), sender); job != nil {
+				_ = p.complete(local(sender), protocol.Request{Key: job.Key, Project: sender, View: &protocol.View{ID: grandchild}})
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	nested, err := p.query(db, local(recipient), create)
+	if err != nil || nested.View == nil || nested.View.ID != grandchild {
+		t.Fatal("expected child chat to create within rate limit", nested, err)
+	}
 	if _, err := p.query(db, local(recipient), create); err == nil {
-		t.Fatal("nested creation")
+		t.Fatal("expected per-sender creation rate limit")
 	}
 }
