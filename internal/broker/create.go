@@ -12,7 +12,7 @@ import (
 
 const modelSchema = `CREATE TABLE IF NOT EXISTS chat_models(chat_id TEXT PRIMARY KEY REFERENCES chats(id), model TEXT NOT NULL);`
 
-func (p *pending) create(db *sql.DB, agent, remote string, q protocol.Request) (protocol.Response, error) {
+func (p *pending) create(db *sql.DB, who, remote actor, q protocol.Request) (protocol.Response, error) {
 	var r protocol.Response
 	if strings.TrimSpace(q.Title) == "" || utf8.RuneCountInString(q.Title) > 100 || strings.ContainsAny(q.Title, "\r\n\x00\x1b") || strings.TrimSpace(q.Text) == "" || utf8.RuneCountInString(q.Text) > 4000 || strings.ContainsAny(q.Text, "\x00\x1b") {
 		return r, errors.New("expected title (1–100) and prompt (1–4000)")
@@ -33,7 +33,7 @@ func (p *pending) create(db *sql.DB, agent, remote string, q protocol.Request) (
 		return r, errors.New("creation rate limit or nested creation denied")
 	}
 	key, _ := res.LastInsertId()
-	v, e := p.startChat(db, agent, remote, q)
+	v, e := p.startChat(db, who, remote, q)
 	if e != nil {
 		return r, e
 	}
@@ -50,14 +50,14 @@ func (p *pending) create(db *sql.DB, agent, remote string, q protocol.Request) (
 	return r, tx.Commit()
 }
 
-func (p *pending) checkModel(remote string, q *protocol.Request) error {
-	if remote == protocol.Antigravity && q.Model == "" {
+func (p *pending) checkModel(remote actor, q *protocol.Request) error {
+	if remote.agent == protocol.Antigravity && q.Model == "" {
 		q.Model = protocol.Setting("MANDARIN_AGY_DEFAULT_MODEL", "")
 	}
 	if q.Model != "" && !protocol.ModelID.MatchString(q.Model) {
 		return errors.New("invalid model ID")
 	}
-	if q.Model != "" && remote != protocol.DeepSeek {
+	if q.Model != "" && remote.agent != protocol.DeepSeek {
 		checked, err := p.ask(remote, protocol.Request{Action: "check-model", Project: q.Project, Target: q.Target, Chat: q.Chat, Model: q.Model})
 		if err != nil {
 			return err
@@ -69,13 +69,13 @@ func (p *pending) checkModel(remote string, q *protocol.Request) error {
 	return nil
 }
 
-func (p *pending) startChat(db *sql.DB, agent, remote string, q protocol.Request) (protocol.View, error) {
+func (p *pending) startChat(db *sql.DB, who, remote actor, q protocol.Request) (protocol.View, error) {
 	start := protocol.Request{Action: "create", Project: q.Project, Target: q.Target, Chat: q.Chat, Title: q.Title, Model: q.Model}
 	var senderTitle string
 	if err := db.QueryRow("SELECT coalesce((SELECT title FROM titles WHERE id=?),'')", q.Chat).Scan(&senderTitle); err != nil {
 		return protocol.View{}, err
 	}
-	start.Text = protocol.MessageBody(protocol.MessageLabel(agent, senderTitle), q.Text)
+	start.Text = protocol.MessageBody(protocol.MessageLabelForNode(who.agent, who.node, senderTitle), q.Text)
 	v, e := p.ask(remote, start)
 	if e != nil {
 		return protocol.View{}, e
@@ -86,7 +86,7 @@ func (p *pending) startChat(db *sql.DB, agent, remote string, q protocol.Request
 	return v, nil
 }
 
-func bindChat(tx *sql.Tx, remote string, q protocol.Request, key int64, v protocol.View) error {
+func bindChat(tx *sql.Tx, remote actor, q protocol.Request, key int64, v protocol.View) error {
 	now := time.Now().Unix()
 	_, e := route(tx, remote, protocol.Request{Action: "register", Chat: v.ID, Text: q.Title, Project: q.Project}, now)
 	if e != nil {
@@ -104,7 +104,7 @@ func bindChat(tx *sql.Tx, remote string, q protocol.Request, key int64, v protoc
 			return e
 		}
 	}
-	if remote == protocol.DeepSeek && q.Model != "" {
+	if remote.agent == protocol.DeepSeek && q.Model != "" {
 		if _, e = tx.Exec("INSERT INTO chat_models VALUES(?,?)", v.ID, q.Model); e != nil {
 			return e
 		}

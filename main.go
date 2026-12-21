@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"mandarin/internal/broker"
 	"mandarin/internal/client"
@@ -22,8 +23,34 @@ func run(args []string) error {
 	if err := protocol.LoadConfig(); err != nil {
 		return err
 	}
-	q := protocol.Request{Action: args[0], Project: "-"}
-	switch protocol.LocalAgent() {
+	peer := protocol.LocalPeer()
+	agent := peer.Agent
+	if peer.Remote {
+		agent = strings.TrimSpace(os.Getenv("MANDARIN_AGENT"))
+		if agent != "" && !protocol.ValidAgent(agent) {
+			return errors.New("invalid MANDARIN_AGENT")
+		}
+		if agent == "" {
+			var detected []string
+			if os.Getenv("CODEX_THREAD_ID") != "" {
+				detected = append(detected, protocol.Codex)
+			}
+			if os.Getenv("MANDARIN_DEEPSEEK_SESSION_ID") != "" {
+				detected = append(detected, protocol.DeepSeek)
+			}
+			if os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "" {
+				detected = append(detected, protocol.Antigravity)
+			}
+			if len(detected) > 1 {
+				return errors.New("ambiguous client session; set MANDARIN_AGENT")
+			}
+			if len(detected) == 1 {
+				agent = detected[0]
+			}
+		}
+	}
+	q := protocol.Request{Action: args[0], Agent: agent, Project: "-"}
+	switch agent {
 	case protocol.Codex:
 		q.Chat = os.Getenv("CODEX_THREAD_ID")
 	case protocol.DeepSeek:
@@ -76,14 +103,25 @@ func run(args []string) error {
 			q.Title = args[2]
 		}
 	case "serve":
+		if peer.Remote {
+			return errors.New("serve cannot run from a remote node")
+		}
 		return broker.Serve()
+	case "remote-stream":
+		if len(args) != 1 {
+			return errors.New("usage: mandarin remote-stream")
+		}
+		if !peer.Remote {
+			return errors.New("remote-stream is for configured remote nodes")
+		}
+		return client.StreamRemote(os.Stdin, os.Stdout, client.Exchange, time.Sleep)
 	case "deepseek-worker":
-		if protocol.LocalAgent() != protocol.DeepSeek {
+		if peer.Remote || peer.Agent != protocol.DeepSeek {
 			return errors.New("run deepseek-worker as the configured DeepSeek user")
 		}
 		return client.DeepSeekWorker()
 	case "codex-worker":
-		if protocol.LocalAgent() != protocol.Codex {
+		if peer.Remote || peer.Agent != protocol.Codex {
 			return errors.New("run codex-worker as the configured Codex user")
 		}
 		client.CodexWorker()
@@ -135,13 +173,16 @@ func run(args []string) error {
 		q.Target = args[1]
 		q.Text = strings.Join(args[2:], " ")
 		if q.Action == "take" {
+			if peer.Remote {
+				return errors.New("use remote-stream for remote workers")
+			}
 			q.Project = args[1]
 		}
 	default:
 		return errors.New("unknown command")
 	}
 	if register || q.Action == "send" || q.Action == "reply" || q.Action == "inbox" || q.Action == "origin" {
-		if _, err := client.Call(protocol.Request{Action: "register", Chat: q.Chat, Project: q.Project}); err != nil {
+		if _, err := client.Call(protocol.Request{Action: "register", Agent: q.Agent, Chat: q.Chat, Project: q.Project}); err != nil {
 			return err
 		}
 	}

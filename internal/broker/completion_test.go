@@ -18,7 +18,7 @@ func TestCompletionDelivery(t *testing.T) {
 		now := int64(1000)
 		run := func(who string, q protocol.Request) protocol.Response {
 			t.Helper()
-			r, err := handle(db, who, q, now)
+			r, err := handle(db, local(who), q, now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -64,7 +64,7 @@ func TestCompletionDelivery(t *testing.T) {
 		if len(inbox) != 1 || inbox[0].From != targetID || inbox[0].Kind != "completion" || inbox[0].Text != "Ответ готов в чате «Аудит»." || run(agent, check).Watch != "" {
 			t.Fatalf("expected a single result notice: %+v", inbox)
 		}
-		if _, err := (&pending{}).query(db, agent, protocol.Request{Action: "revoke", Chat: targetID, Target: ownerID}); err != nil {
+		if _, err := (&pending{}).query(db, local(agent), protocol.Request{Action: "revoke", Chat: targetID, Target: ownerID}); err != nil {
 			t.Fatal(err)
 		}
 		if run(creator, protocol.Request{Action: "take", Project: creator}).Message.ID != "" {

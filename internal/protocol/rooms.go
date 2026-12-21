@@ -12,6 +12,7 @@ type Room struct {
 type Member struct {
 	ID     string `json:"chat_id"`
 	Agent  string `json:"agent"`
+	Node   string `json:"node,omitempty"`
 	Active bool   `json:"active"`
 }
 

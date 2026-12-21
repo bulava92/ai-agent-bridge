@@ -21,7 +21,14 @@ func signature(agent string) string {
 }
 
 func MessageLabel(agent, title string) string {
+	return MessageLabelForNode(agent, LocalNode(), title)
+}
+
+func MessageLabelForNode(agent, node, title string) string {
 	name := signature(agent)
+	if nodeLabel := CleanTitle(NodeLabel(node)); nodeLabel != "" {
+		name += " · " + nodeLabel
+	}
 	title = CleanTitle(title)
 	if title == "" {
 		return name

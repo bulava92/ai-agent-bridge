@@ -14,7 +14,7 @@ import (
 
 type task struct {
 	request protocol.Request
-	agent   string
+	target  actor
 	project string
 	answer  chan protocol.View
 	taken   bool
@@ -28,11 +28,11 @@ type pending struct {
 	tasks   map[string]*task
 }
 
-func (p *pending) poll(agent, project string) *protocol.Request {
+func (p *pending) poll(target actor, project string) *protocol.Request {
 	p.Lock()
 	defer p.Unlock()
 	for _, t := range p.tasks {
-		if t.agent == agent && t.project == project && !t.taken {
+		if t.target == target && t.project == project && !t.taken {
 			t.taken = true
 			return &t.request
 		}
@@ -40,11 +40,11 @@ func (p *pending) poll(agent, project string) *protocol.Request {
 	return nil
 }
 
-func (p *pending) complete(agent string, q protocol.Request) error {
+func (p *pending) complete(who actor, q protocol.Request) error {
 	p.Lock()
 	defer p.Unlock()
 	t := p.tasks[q.Key]
-	if t == nil || !t.taken || agent != t.agent || t.project != q.Project || q.View == nil {
+	if t == nil || !t.taken || who != t.target || t.project != q.Project || q.View == nil {
 		return errors.New("invalid response")
 	}
 	delete(p.tasks, q.Key)
@@ -52,9 +52,9 @@ func (p *pending) complete(agent string, q protocol.Request) error {
 	return nil
 }
 
-func (p *pending) ask(agent string, q protocol.Request) (protocol.View, error) {
+func (p *pending) ask(target actor, q protocol.Request) (protocol.View, error) {
 	q.Key = rand.Text()
-	t := &task{request: q, agent: agent, project: q.Project, answer: make(chan protocol.View, 1)}
+	t := &task{request: q, target: target, project: q.Project, answer: make(chan protocol.View, 1)}
 	p.Lock()
 	if len(p.tasks) >= 32 {
 		p.Unlock()
@@ -74,13 +74,15 @@ func (p *pending) ask(agent string, q protocol.Request) (protocol.View, error) {
 	}
 }
 
-func permission(db *sql.DB, agent string, q protocol.Request) (string, string, error) {
-	var remote, project string
-	err := db.QueryRow(`SELECT dst.agent,dst.project FROM chats src JOIN directory dst
- ON dst.id=? WHERE src.id=? AND src.agent=? AND (?<>'create' OR (dst.agent<>src.agent AND dst.archived=0))`,
-		q.Target, q.Chat, agent, q.Action).Scan(&remote, &project)
+func permission(db *sql.DB, who actor, q protocol.Request) (actor, string, error) {
+	var remote actor
+	var project string
+	err := db.QueryRow(`SELECT dst.agent,dst.node,dst.project FROM chats src JOIN directory dst
+ ON dst.id=? WHERE src.id=? AND src.agent=? AND src.node=?
+ AND (?<>'create' OR ((dst.agent<>src.agent OR dst.node<>src.node) AND dst.archived=0))`,
+		q.Target, q.Chat, who.agent, who.node, q.Action).Scan(&remote.agent, &remote.node, &project)
 	if err != nil {
-		return "", "", errors.New("unknown chat or invalid creation target")
+		return actor{}, "", errors.New("unknown chat or invalid creation target")
 	}
 	return remote, project, nil
 }
@@ -90,9 +92,9 @@ func readable(db *sql.DB, owner, reader string) bool {
 	return db.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM history_blocks WHERE owner=? AND reader=?)", owner, reader).Scan(&allowed) == nil && allowed
 }
 
-func (p *pending) query(db *sql.DB, agent string, q protocol.Request) (protocol.Response, error) {
+func (p *pending) query(db *sql.DB, who actor, q protocol.Request) (protocol.Response, error) {
 	var r protocol.Response
-	remote, project, err := permission(db, agent, q)
+	remote, project, err := permission(db, who, q)
 	if err != nil {
 		return r, err
 	}
@@ -105,7 +107,7 @@ func (p *pending) query(db *sql.DB, agent string, q protocol.Request) (protocol.
 		_, err = db.Exec("INSERT OR IGNORE INTO history_blocks VALUES(?,?)", q.Chat, q.Target)
 		return r, err
 	case "create":
-		return p.create(db, agent, remote, q)
+		return p.create(db, who, remote, q)
 	case "chat-status":
 	case "read", "search", "result":
 		if !readable(db, q.Target, q.Chat) {
@@ -133,8 +135,8 @@ func (p *pending) query(db *sql.DB, agent string, q protocol.Request) (protocol.
 	return r, nil
 }
 
-func (p *pending) refreshIDs(db *sql.DB, agent, project string) []string {
-	key := agent + "/" + project
+func (p *pending) refreshIDs(db *sql.DB, who actor, project string) []string {
+	key := who.agent + "/" + who.node + "/" + project
 	p.Lock()
 	if time.Since(p.refresh[key]) < time.Minute {
 		p.Unlock()
@@ -142,7 +144,7 @@ func (p *pending) refreshIDs(db *sql.DB, agent, project string) []string {
 	}
 	p.refresh[key] = time.Now()
 	p.Unlock()
-	rows, err := db.Query("SELECT id FROM chats WHERE agent=? AND project=? AND id NOT IN (SELECT id FROM subagents)", agent, project)
+	rows, err := db.Query("SELECT id FROM chats WHERE agent=? AND node=? AND project=? AND id NOT IN (SELECT id FROM subagents)", who.agent, who.node, project)
 	if err != nil {
 		return nil
 	}

@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS file_locks(
  path TEXT PRIMARY KEY,
  owner TEXT NOT NULL,
  agent TEXT NOT NULL,
+ node TEXT NOT NULL DEFAULT '',
  note TEXT NOT NULL DEFAULT '',
  created INTEGER NOT NULL,
  expires INTEGER NOT NULL);`
@@ -44,7 +45,7 @@ func pathsOverlap(a, b string) bool {
 }
 
 func queryLocks(tx *sql.Tx, where string, args ...any) ([]protocol.FileLock, error) {
-	rows, err := tx.Query(`SELECT l.path,l.owner,l.agent,coalesce(c.name,''),coalesce(t.title,''),l.note,l.created,l.expires
+	rows, err := tx.Query(`SELECT l.path,l.owner,l.agent,l.node,coalesce(c.name,''),coalesce(t.title,''),l.note,l.created,l.expires
  FROM file_locks l LEFT JOIN chats c ON c.id=l.owner LEFT JOIN titles t ON t.id=l.owner `+where+` ORDER BY l.path`, args...)
 	if err != nil {
 		return nil, err
@@ -53,7 +54,7 @@ func queryLocks(tx *sql.Tx, where string, args ...any) ([]protocol.FileLock, err
 	var out []protocol.FileLock
 	for rows.Next() {
 		var l protocol.FileLock
-		if err = rows.Scan(&l.Path, &l.Owner, &l.Agent, &l.Name, &l.Title, &l.Note, &l.Created, &l.Expires); err != nil {
+		if err = rows.Scan(&l.Path, &l.Owner, &l.Agent, &l.Node, &l.Name, &l.Title, &l.Note, &l.Created, &l.Expires); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -61,7 +62,7 @@ func queryLocks(tx *sql.Tx, where string, args ...any) ([]protocol.FileLock, err
 	return out, rows.Err()
 }
 
-func lockAction(tx *sql.Tx, agent string, q protocol.Request, now int64) (protocol.Response, error) {
+func lockAction(tx *sql.Tx, who actor, q protocol.Request, now int64) (protocol.Response, error) {
 	var r protocol.Response
 	paths, err := cleanLockPaths(q.Paths)
 	if err != nil {
@@ -120,9 +121,9 @@ func lockAction(tx *sql.Tx, agent string, q protocol.Request, now int64) (protoc
 	}
 	note, expires := strings.TrimSpace(q.Text), now+int64(ttl)*60
 	for _, p := range paths {
-		if _, err = tx.Exec(`INSERT INTO file_locks(path,owner,agent,note,created,expires) VALUES(?,?,?,?,?,?)
- ON CONFLICT(path) DO UPDATE SET agent=excluded.agent,note=excluded.note,expires=excluded.expires
- WHERE owner=excluded.owner`, p, q.Chat, agent, note, now, expires); err != nil {
+		if _, err = tx.Exec(`INSERT INTO file_locks(path,owner,agent,node,note,created,expires) VALUES(?,?,?,?,?,?,?)
+ ON CONFLICT(path) DO UPDATE SET agent=excluded.agent,node=excluded.node,note=excluded.note,expires=excluded.expires
+ WHERE owner=excluded.owner`, p, q.Chat, who.agent, who.node, note, now, expires); err != nil {
 			return r, err
 		}
 	}

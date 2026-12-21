@@ -20,7 +20,7 @@ func TestFileLocks(t *testing.T) {
 	)
 	run := func(agent string, q protocol.Request, now int64) protocol.Response {
 		t.Helper()
-		r, e := handle(db, agent, q, now)
+		r, e := handle(db, local(agent), q, now)
 		if e != nil {
 			t.Fatalf("%s: %v", q.Action, e)
 		}
@@ -98,7 +98,7 @@ func TestFileLocks(t *testing.T) {
 		{Action: "lock", Chat: alya, Paths: []string{"/"}},
 		{Action: "lock", Chat: alya, Paths: []string{"/var/www/app/z.go"}, TTL: 999},
 	} {
-		if _, e := handle(db, protocol.Codex, bad, 1500); e == nil {
+		if _, e := handle(db, local(protocol.Codex), bad, 1500); e == nil {
 			t.Fatalf("expected error for %+v", bad)
 		}
 	}

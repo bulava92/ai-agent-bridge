@@ -9,6 +9,8 @@ type ChatInfo struct {
 }
 
 type Request struct {
+	Agent    string   `json:",omitempty"`
+	WaitSec  int      `json:",omitempty"`
 	Model    string   `json:",omitempty"`
 	Members  []string `json:",omitempty"`
 	Paths    []string `json:",omitempty"`
@@ -32,12 +34,14 @@ type Request struct {
 type Chat struct {
 	ID     string `json:"id"`
 	Agent  string `json:"agent"`
+	Node   string `json:"node,omitempty"`
 	Name   string `json:"name"`
 	Title  string `json:"title,omitempty"`
 	Shared bool   `json:"readable,omitempty"`
 }
 
 type Message struct {
+	Node      string `json:"node,omitempty"`
 	Model     string `json:"model,omitempty"`
 	RoomID    string `json:"room_id,omitempty"`
 	PostID    string `json:"post_id,omitempty"`
@@ -59,6 +63,7 @@ type FileLock struct {
 	Path    string `json:"path"`
 	Owner   string `json:"owner"`
 	Agent   string `json:"agent"`
+	Node    string `json:"node,omitempty"`
 	Name    string `json:"name,omitempty"`
 	Title   string `json:"title,omitempty"`
 	Note    string `json:"note,omitempty"`

@@ -18,7 +18,7 @@ func TestCreateModel(t *testing.T) {
 		p := &pending{tasks: map[string]*task{}}
 		now := time.Now().Unix()
 		for who, id := range map[string]string{sender: ownerID, peer: targetID} {
-			if _, err := handle(db, who, protocol.Request{Action: "register", Chat: id, Project: who}, now); err != nil {
+			if _, err := handle(db, local(who), protocol.Request{Action: "register", Chat: id, Project: who}, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -28,7 +28,7 @@ func TestCreateModel(t *testing.T) {
 			done := make(chan struct{})
 			var r protocol.Response
 			var failure error
-			go func() { defer close(done); r, failure = p.query(db, sender, q) }()
+			go func() { defer close(done); r, failure = p.query(db, local(sender), q) }()
 			steps := []string{"create"}
 			if peer != protocol.DeepSeek {
 				steps = []string{"check-model", "create"}
@@ -36,7 +36,7 @@ func TestCreateModel(t *testing.T) {
 			for _, action := range steps {
 				var job *protocol.Request
 				for until := time.Now().Add(2 * time.Second); job == nil && time.Now().Before(until); {
-					job = p.poll(peer, peer)
+					job = p.poll(local(peer), peer)
 					if job == nil {
 						time.Sleep(time.Millisecond)
 					}
@@ -54,7 +54,7 @@ func TestCreateModel(t *testing.T) {
 						answer = protocol.View{Error: "model unavailable"}
 					}
 				}
-				if err := p.complete(peer, protocol.Request{Project: peer, Key: job.Key, View: &answer}); err != nil {
+				if err := p.complete(local(peer), protocol.Request{Project: peer, Key: job.Key, View: &answer}); err != nil {
 					t.Fatal(err)
 				}
 				if rejectModel {
@@ -73,10 +73,10 @@ func TestCreateModel(t *testing.T) {
 		if err != nil || r.View.ID != child || r.View.Model != q.Model {
 			t.Fatal(r.View, err)
 		}
-		if _, err := handle(db, sender, protocol.Request{Action: "send", Chat: ownerID, Target: child, Text: "follow up"}, now); err != nil {
+		if _, err := handle(db, local(sender), protocol.Request{Action: "send", Chat: ownerID, Target: child, Text: "follow up"}, now); err != nil {
 			t.Fatal(err)
 		}
-		take, err := handle(db, peer, protocol.Request{Action: "take", Project: peer}, now)
+		take, err := handle(db, local(peer), protocol.Request{Action: "take", Project: peer}, now)
 		if err != nil || take.Message.To != child || (peer == protocol.DeepSeek && take.Message.Model != q.Model) {
 			t.Fatal("model binding", err)
 		}

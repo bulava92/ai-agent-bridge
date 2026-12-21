@@ -15,6 +15,11 @@ import (
 	"mandarin/internal/protocol"
 )
 
+type actor struct {
+	agent string
+	node  string
+}
+
 func peer(c *net.UnixConn) (uint32, error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
@@ -33,11 +38,38 @@ func peer(c *net.UnixConn) (uint32, error) {
 	return cred.Uid, nil
 }
 
-func serveConn(c *net.UnixConn, db *sql.DB, agents map[uint32]string, p *pending) {
+func resolveCaller(ident protocol.PeerIdentity, q protocol.Request) (actor, error) {
+	who := actor{agent: ident.Agent, node: ident.Node}
+	if !ident.Remote {
+		return who, nil
+	}
+	switch q.Action {
+	case "serve", "codex-worker", "deepseek-worker":
+		return actor{}, fmt.Errorf("command not allowed from remote node")
+	case "health", "list", "locks":
+		if q.Agent != "" && !protocol.ValidAgent(q.Agent) {
+			return actor{}, fmt.Errorf("invalid client agent")
+		}
+		who.agent = q.Agent
+		return who, nil
+	default:
+		if !protocol.ValidAgent(q.Agent) {
+			return actor{}, fmt.Errorf("specify client agent session for remote node")
+		}
+		who.agent = q.Agent
+		return who, nil
+	}
+}
+
+func serveConn(c *net.UnixConn, db *sql.DB, peers map[uint32]protocol.PeerIdentity, p *pending) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	id, err := peer(c)
-	if err != nil || agents[id] == "" {
+	if err != nil {
+		return
+	}
+	ident, ok := peers[id]
+	if !ok {
 		return
 	}
 	var q protocol.Request
@@ -45,26 +77,30 @@ func serveConn(c *net.UnixConn, db *sql.DB, agents map[uint32]string, p *pending
 		return
 	}
 	var r protocol.Response
-	agent := agents[id]
+	who, err := resolveCaller(ident, q)
+	if err != nil {
+		json.NewEncoder(c).Encode(protocol.Response{Error: err.Error()})
+		return
+	}
 	switch q.Action {
 	case "complete":
-		err = p.complete(agent, q)
+		err = p.complete(who, q)
 	case "create":
 		c.SetDeadline(time.Now().Add(77 * time.Second))
-		r, err = p.query(db, agent, q)
+		r, err = p.query(db, who, q)
 	case "share", "revoke", "chat-status", "read", "search", "result":
 		c.SetDeadline(time.Now().Add(42 * time.Second))
-		r, err = p.query(db, agent, q)
+		r, err = p.query(db, who, q)
 	case "take":
-		r.Task = p.poll(agent, q.Project)
+		r.Task = p.poll(who, q.Project)
 		if r.Task == nil {
-			r, err = handle(db, agent, q, time.Now().Unix())
+			r, err = handle(db, who, q, time.Now().Unix())
 			if err == nil && r.Message.ID == "" {
-				r.Refresh = p.refreshIDs(db, agent, q.Project)
+				r.Refresh = p.refreshIDs(db, who, q.Project)
 			}
 		}
 	default:
-		r, err = handle(db, agent, q, time.Now().Unix())
+		r, err = handle(db, who, q, time.Now().Unix())
 	}
 	if err != nil {
 		r = protocol.Response{Error: err.Error()}
@@ -73,7 +109,7 @@ func serveConn(c *net.UnixConn, db *sql.DB, agents map[uint32]string, p *pending
 }
 
 func Serve() error {
-	agents := protocol.Platforms()
+	peers := protocol.PeerIdentities()
 	db, err := openDB(protocol.Setting("MANDARIN_DB", "/var/lib/mandarin/bridge.sqlite"))
 	if err != nil {
 		return err
@@ -113,6 +149,6 @@ func Serve() error {
 		if e != nil {
 			return e
 		}
-		go serveConn(c, db, agents, p)
+		go serveConn(c, db, peers, p)
 	}
 }

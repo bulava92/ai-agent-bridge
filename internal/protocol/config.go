@@ -36,6 +36,7 @@ func LoadConfig() error {
 		key, value, ok := strings.Cut(line, "=")
 		switch key {
 		case "MANDARIN_AGY_DEFAULT_MODEL", "MANDARIN_GROUP", "MANDARIN_WORKSPACE", "MANDARIN_PROD_ROOT", "MANDARIN_DB", "MANDARIN_SOCKET",
+			"MANDARIN_NODE", "MANDARIN_NODE_LABEL", "MANDARIN_REMOTE_NODES",
 			"MANDARIN_CODEX_USER", "MANDARIN_ANTIGRAVITY_USER", "MANDARIN_DEEPSEEK_USER",
 			"MANDARIN_CODEX_LABEL", "MANDARIN_ANTIGRAVITY_LABEL", "MANDARIN_DEEPSEEK_LABEL",
 			"MANDARIN_CODEX_BIN", "MANDARIN_AGY_BIN", "MANDARIN_DEEPSEEK_BIN",
@@ -60,10 +61,16 @@ func LoadConfig() error {
 			return fmt.Errorf("expected an absolute path for %s", key)
 		}
 	}
+	localUsers := map[string]bool{}
 	for _, key := range []string{"MANDARIN_CODEX_USER", "MANDARIN_ANTIGRAVITY_USER", "MANDARIN_DEEPSEEK_USER"} {
 		if !seen[key] {
 			return fmt.Errorf("missing %s", key)
 		}
+		user := os.Getenv(key)
+		if !validUnixUser(user) || localUsers[user] {
+			return fmt.Errorf("invalid or duplicate %s", key)
+		}
+		localUsers[user] = true
 	}
 	for _, key := range []string{"MANDARIN_SOCKET", "MANDARIN_DB", "MANDARIN_CODEX_SOCKET", "MANDARIN_AGY_HOME", "MANDARIN_DEEPSEEK_HOME"} {
 		if path := os.Getenv(key); path != "" && (!filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/") {
@@ -72,6 +79,23 @@ func LoadConfig() error {
 	}
 	if m := os.Getenv("MANDARIN_AGY_DEFAULT_MODEL"); m != "" && !ModelID.MatchString(m) {
 		return fmt.Errorf("invalid Antigravity default model")
+	}
+	localNode := LocalNode()
+	if !NodeID.MatchString(localNode) {
+		return fmt.Errorf("invalid MANDARIN_NODE")
+	}
+	localLabel := os.Getenv("MANDARIN_NODE_LABEL")
+	if localLabel != "" && !validNodeLabel(localLabel) {
+		return fmt.Errorf("invalid MANDARIN_NODE_LABEL")
+	}
+	remoteNodes, err := ParseRemoteNodes(os.Getenv("MANDARIN_REMOTE_NODES"), localNode, localLabel)
+	if err != nil {
+		return err
+	}
+	for _, rn := range remoteNodes {
+		if localUsers[rn.User] {
+			return fmt.Errorf("remote node user %q duplicates a local user", rn.User)
+		}
 	}
 	labels := map[string]bool{}
 	for _, agent := range []string{Codex, Antigravity, DeepSeek} {

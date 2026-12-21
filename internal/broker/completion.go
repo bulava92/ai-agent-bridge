@@ -27,23 +27,23 @@ const completionSchema = `
 const watchSource = ` FROM completions w JOIN creations c ON c.child=w.child
  JOIN directory src ON src.id=c.child AND src.archived=0
  JOIN directory dst ON dst.id=c.sender AND dst.archived=0
- WHERE w.notice IS NULL AND src.agent=? AND src.project=?
+ WHERE w.notice IS NULL AND src.agent=? AND src.node=? AND src.project=?
  AND NOT EXISTS(SELECT 1 FROM history_blocks WHERE owner=c.child AND reader=c.sender)`
 
-func nextWatch(tx *sql.Tx, agent, project string, now int64) (string, error) {
+func nextWatch(tx *sql.Tx, who actor, project string, now int64) (string, error) {
 	var id string
 	err := tx.QueryRow(`UPDATE completions SET ready=? WHERE child IN
  (SELECT w.child`+watchSource+` AND w.ready<=? ORDER BY w.ready LIMIT 1) RETURNING child`,
-		now+12, agent, project, now).Scan(&id)
+		now+12, who.agent, who.node, project, now).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	return id, err
 }
 
-func notifyCreator(tx *sql.Tx, agent string, q protocol.Request, now int64) error {
+func notifyCreator(tx *sql.Tx, who actor, q protocol.Request, now int64) error {
 	var creator, title string
-	err := tx.QueryRow("SELECT c.sender,w.title"+watchSource+" AND w.child=?", agent, q.Project, q.Target).Scan(&creator, &title)
+	err := tx.QueryRow("SELECT c.sender,w.title"+watchSource+" AND w.child=?", who.agent, who.node, q.Project, q.Target).Scan(&creator, &title)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // Already notified, archived or revoked during the check.
 	}
@@ -60,7 +60,7 @@ func notifyCreator(tx *sql.Tx, agent string, q protocol.Request, now int64) erro
 		return errors.New("invalid completion state")
 	}
 	q = protocol.Request{Action: "send", Chat: q.Target, Target: creator, Text: text}
-	r, err := route(tx, agent, q, now)
+	r, err := route(tx, who, q, now)
 	if err != nil {
 		return err
 	}

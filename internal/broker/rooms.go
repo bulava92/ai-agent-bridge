@@ -34,8 +34,8 @@ const roomSchema = `
  m.seen,r.closed FROM room_deliveries d JOIN room_posts p ON p.id=d.post_id
  JOIN rooms r ON r.id=p.room_id LEFT JOIN room_members m ON m.room_id=r.id AND m.chat_id=d.dest;`
 
-func roomAction(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.Response, err error) {
-	if err = tx.QueryRow("SELECT 1 FROM directory WHERE id=? AND agent=? AND archived=0", q.Chat, agent).Scan(new(int)); err != nil {
+func roomAction(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Response, err error) {
+	if err = tx.QueryRow("SELECT 1 FROM directory WHERE id=? AND agent=? AND node=? AND archived=0", q.Chat, who.agent, who.node).Scan(new(int)); err != nil {
 		return r, errors.New("inactive chat")
 	}
 	if q.Action == "room-create" {
@@ -110,7 +110,7 @@ func roomAction(tx *sql.Tx, agent string, q protocol.Request, now int64) (r prot
 		if room.Closed {
 			return r, errors.New("room closed")
 		}
-		return postRoom(tx, agent, q, room, joined, now)
+		return postRoom(tx, who, q, room, joined, now)
 	case "room-close", "room-leave":
 		closeRoom := q.Action == "room-close"
 		if closeRoom {
@@ -139,7 +139,7 @@ func roomAction(tx *sql.Tx, agent string, q protocol.Request, now int64) (r prot
 }
 
 func members(tx *sql.Tx, id string) ([]protocol.Member, error) {
-	rows, err := tx.Query(`SELECT m.chat_id,c.agent,coalesce(d.archived=0,0) FROM room_members m JOIN chats c ON c.id=m.chat_id
+	rows, err := tx.Query(`SELECT m.chat_id,c.agent,c.node,coalesce(d.archived=0,0) FROM room_members m JOIN chats c ON c.id=m.chat_id
  LEFT JOIN directory d ON d.id=m.chat_id WHERE m.room_id=? ORDER BY m.chat_id`, id)
 	if err != nil {
 		return nil, err
@@ -148,7 +148,7 @@ func members(tx *sql.Tx, id string) ([]protocol.Member, error) {
 	var result []protocol.Member
 	for rows.Next() {
 		var member protocol.Member
-		if err = rows.Scan(&member.ID, &member.Agent, &member.Active); err != nil {
+		if err = rows.Scan(&member.ID, &member.Agent, &member.Node, &member.Active); err != nil {
 			return nil, err
 		}
 		result = append(result, member)
@@ -194,7 +194,7 @@ func roomHistory(tx *sql.Tx, q protocol.Request, room protocol.Room, joined, see
 	return h, err
 }
 
-func postRoom(tx *sql.Tx, agent string, q protocol.Request, room protocol.Room, joined int, now int64) (r protocol.Response, err error) {
+func postRoom(tx *sql.Tx, who actor, q protocol.Request, room protocol.Room, joined int, now int64) (r protocol.Response, err error) {
 	text := strings.TrimSpace(q.Text)
 	if q.All == (q.To != "") || text == "" || utf8.RuneCountInString(text) > 4000 || strings.ContainsAny(text, "\x00\x1b") || len(q.Key) > 120 {
 		return r, errors.New("select --to UUID or --all and a message of 1–4000 characters")
@@ -241,7 +241,7 @@ func postRoom(tx *sql.Tx, agent string, q protocol.Request, room protocol.Room, 
  VALUES(?,?,?,?,?,?,?,?,?,nullif(?,''))`, post.ID, room.ID, post.Seq, q.Chat, q.To, text, q.Parent, hops, now, q.Key); err != nil {
 		return r, err
 	}
-	label := protocol.MessageLabel(agent, fmt.Sprintf("Комната «%s» · %s #%d · %s", room.Name, room.ID[5:11], post.Seq, q.Chat[:8]))
+	label := protocol.MessageLabelForNode(who.agent, who.node, fmt.Sprintf("Комната «%s» · %s #%d · %s", room.Name, room.ID[5:11], post.Seq, q.Chat[:8]))
 	for _, dest := range dests {
 		mid := "msg-" + rand.Text()[:16]
 		if _, err = tx.Exec("INSERT INTO messages(id,sender,dest,body,parent,hops,created,ready) VALUES(?,?,?,'','',?,?,?)", mid, q.Chat, dest, hops, now, now); err != nil {

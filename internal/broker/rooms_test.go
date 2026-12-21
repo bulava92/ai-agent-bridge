@@ -41,7 +41,7 @@ func (f *roomTest) call(chat string, q protocol.Request) (protocol.Response, err
 	if chat == targetID {
 		agent = protocol.DeepSeek
 	}
-	return handle(f.db, agent, q, f.now)
+	return handle(f.db, local(agent), q, f.now)
 }
 func (f *roomTest) run(chat string, q protocol.Request) protocol.Response {
 	f.t.Helper()

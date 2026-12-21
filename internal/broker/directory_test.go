@@ -16,7 +16,7 @@ func TestDirectoryOrder(t *testing.T) {
 	defer db.Close()
 	callBroker := func(agent string, q protocol.Request) protocol.Response {
 		t.Helper()
-		r, e := handle(db, agent, q, 1000)
+		r, e := handle(db, local(agent), q, 1000)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -39,7 +39,7 @@ func TestDirectoryOrder(t *testing.T) {
 	if len(callBroker(protocol.Antigravity, protocol.Request{Action: "list", Archived: true}).Chats) != 0 {
 		t.Fatal("archived subagent visible")
 	}
-	if _, err := handle(db, protocol.Codex, protocol.Request{Action: "restore", Chat: ownerID, Target: child}, 1000); err == nil {
+	if _, err := handle(db, local(protocol.Codex), protocol.Request{Action: "restore", Chat: ownerID, Target: child}, 1000); err == nil {
 		t.Fatal("restored a subagent")
 	}
 }

@@ -28,7 +28,7 @@ func TestChatDelivery(t *testing.T) {
 	defer func() { db.Close() }()
 	must := func(agent string, q protocol.Request) protocol.Response {
 		t.Helper()
-		r, e := handle(db, agent, q, now)
+		r, e := handle(db, local(agent), q, now)
 		if e != nil {
 			t.Fatal(q.Action, e)
 		}
@@ -36,7 +36,7 @@ func TestChatDelivery(t *testing.T) {
 	}
 	reject := func(agent string, q protocol.Request) {
 		t.Helper()
-		if _, e := handle(db, agent, q, now); e == nil {
+		if _, e := handle(db, local(agent), q, now); e == nil {
 			t.Fatal("unexpected success:", q.Action)
 		}
 	}
@@ -137,7 +137,7 @@ func TestReplyLabels(t *testing.T) {
 		defer db.Close()
 		run := func(agent string, q protocol.Request) protocol.Response {
 			t.Helper()
-			r, err := handle(db, agent, q, 100)
+			r, err := handle(db, local(agent), q, 100)
 			if err != nil {
 				t.Fatal(q.Action, err)
 			}

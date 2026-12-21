@@ -21,7 +21,7 @@ func TestArchiveDirectory(t *testing.T) {
 	defer func() { db.Close() }()
 	run := func(agent string, q protocol.Request) protocol.Response {
 		t.Helper()
-		r, err := handle(db, agent, q, 10)
+		r, err := handle(db, local(agent), q, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +47,7 @@ func TestArchiveDirectory(t *testing.T) {
 	send := protocol.Request{Action: "send", Chat: ownerID, Target: targetID, Text: "pending"}
 	msg := run(protocol.Codex, send).Message
 	archive := protocol.Request{Action: "archive", Chat: ownerID, Target: targetID}
-	if _, err := handle(db, protocol.Codex, archive, 10); err == nil {
+	if _, err := handle(db, local(protocol.Codex), archive, 10); err == nil {
 		t.Fatal("foreign archive")
 	}
 	run(protocol.Antigravity, protocol.Request{Action: "archive", Chat: targetID, Target: targetID})
@@ -60,17 +60,17 @@ func TestArchiveDirectory(t *testing.T) {
 	}
 	run(protocol.Antigravity, reg)
 	check(false, true)
-	if _, err := handle(db, protocol.Codex, send, 10); err == nil {
+	if _, err := handle(db, local(protocol.Codex), send, 10); err == nil {
 		t.Fatal("archived destination")
 	}
 	take := protocol.Request{Action: "take", Project: "p"}
 	if run(protocol.Antigravity, take).Message.ID != "" {
 		t.Fatal("leased during archive")
 	}
-	if _, _, err := permission(db, protocol.Codex, protocol.Request{Action: "create", Chat: ownerID, Target: targetID}); err == nil {
+	if _, _, err := permission(db, local(protocol.Codex), protocol.Request{Action: "create", Chat: ownerID, Target: targetID}); err == nil {
 		t.Fatal("archived reference")
 	}
-	if _, _, err := permission(db, protocol.Codex, protocol.Request{Action: "read", Chat: ownerID, Target: targetID}); err != nil {
+	if _, _, err := permission(db, local(protocol.Codex), protocol.Request{Action: "read", Chat: ownerID, Target: targetID}); err != nil {
 		t.Fatal("archive blocks reading", err)
 	}
 	if _, err := db.Exec("INSERT INTO creations(sender,child) VALUES(?,?)", ownerID, targetID); err != nil {
@@ -88,7 +88,7 @@ func TestArchiveDirectory(t *testing.T) {
 	check(true, false)
 	run(protocol.Antigravity, missing)
 	check(false, false)
-	if _, err := handle(db, protocol.Codex, restore, 10); err == nil {
+	if _, err := handle(db, local(protocol.Codex), restore, 10); err == nil {
 		t.Fatal("restored absent chat")
 	}
 	present := protocol.Request{Action: "titles", Project: "p", Titles: map[string]*protocol.ChatInfo{targetID: {}}}

@@ -23,15 +23,13 @@ func openDB(path string) (*sql.DB, error) {
  PRAGMA synchronous=FULL;
  PRAGMA foreign_keys=ON;
  CREATE TABLE IF NOT EXISTS chats(
- id TEXT PRIMARY KEY, agent TEXT NOT NULL, project TEXT NOT NULL, name TEXT NOT NULL, seen INTEGER NOT NULL);
+ id TEXT PRIMARY KEY, agent TEXT NOT NULL, node TEXT NOT NULL DEFAULT '', project TEXT NOT NULL, name TEXT NOT NULL, seen INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS history_blocks(owner TEXT,reader TEXT,PRIMARY KEY(owner,reader));
  CREATE TABLE IF NOT EXISTS creations(id INTEGER PRIMARY KEY,sender TEXT,created INTEGER,child TEXT UNIQUE);
  CREATE TABLE IF NOT EXISTS titles(id TEXT PRIMARY KEY,title TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS visibility(id TEXT PRIMARY KEY, archived INTEGER NOT NULL DEFAULT 0, misses INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS subagents(id TEXT PRIMARY KEY);
- DROP VIEW IF EXISTS directory;
- CREATE VIEW directory AS SELECT c.*,coalesce(v.archived,0) AS archived
- FROM chats c LEFT JOIN visibility v ON v.id=c.id WHERE coalesce(v.misses,0)<2 AND c.id NOT IN (SELECT id FROM subagents);
+
  CREATE TABLE IF NOT EXISTS messages(
  id TEXT PRIMARY KEY, sender TEXT NOT NULL, dest TEXT NOT NULL, body TEXT NOT NULL,
  parent TEXT NOT NULL, hops INTEGER NOT NULL, created INTEGER NOT NULL,
@@ -39,6 +37,14 @@ func openDB(path string) (*sql.DB, error) {
  CREATE TABLE IF NOT EXISTS delivery_labels(id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, label TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS pending ON messages(state,ready);
  CREATE INDEX IF NOT EXISTS recent ON messages(created);` + completionSchema + roomSchema + modelSchema + lockSchema)
+	if err == nil {
+		err = migrateNodeSchema(db, protocol.LocalNode())
+	}
+	if err == nil {
+		_, err = db.Exec(`DROP VIEW IF EXISTS directory;
+ CREATE VIEW directory AS SELECT c.*,coalesce(v.archived,0) AS archived
+ FROM chats c LEFT JOIN visibility v ON v.id=c.id WHERE coalesce(v.misses,0)<2 AND c.id NOT IN (SELECT id FROM subagents);`)
+	}
 	if err == nil {
 		// On upgrade, keep prior service messages in history but never deliver
 		// an unfinished request or its notice as a new direct message.
@@ -59,39 +65,77 @@ func openDB(path string) (*sql.DB, error) {
 	return db, nil
 }
 
+func hasColumn(db *sql.DB, table, col string) (bool, error) {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err = rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == col {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+func migrateNodeSchema(db *sql.DB, localNode string) error {
+	for _, table := range []string{"chats", "file_locks"} {
+		ok, err := hasColumn(db, table, "node")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			if _, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN node TEXT NOT NULL DEFAULT ''"); err != nil {
+				return err
+			}
+		}
+		if _, err = db.Exec("UPDATE "+table+" SET node=? WHERE node=''", localNode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // A single broker owns the database. Each request, including a lease, is atomic.
-func handle(db *sql.DB, agent string, q protocol.Request, now int64) (r protocol.Response, err error) {
+func handle(db *sql.DB, who actor, q protocol.Request, now int64) (r protocol.Response, err error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return r, err
 	}
 	defer tx.Rollback()
-	r, err = route(tx, agent, q, now)
+	r, err = route(tx, who, q, now)
 	if err != nil {
 		return r, err
 	}
 	return r, tx.Commit()
 }
 
-func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.Response, err error) {
+func route(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Response, err error) {
 	switch q.Action {
 	case "health":
 		return r, nil
 	case "locks":
-		return lockAction(tx, agent, q, now)
+		return lockAction(tx, who, q, now)
 	case "titles":
 		// nil means confirmed absent. An omitted ID means unknown, e.g. an offline client.
 		for id, info := range q.Titles {
 			if info != nil && info.Subagent {
-				_, err = tx.Exec(`INSERT OR IGNORE INTO subagents SELECT id FROM chats WHERE id=? AND agent=? AND project=?`, id, agent, q.Project)
+				_, err = tx.Exec(`INSERT OR IGNORE INTO subagents SELECT id FROM chats WHERE id=? AND agent=? AND node=? AND project=?`, id, who.agent, who.node, q.Project)
 				if err != nil {
 					return r, err
 				}
 				continue
 			}
-			_, err = tx.Exec(`INSERT INTO visibility(id,misses) SELECT id,? FROM chats WHERE id=? AND agent=? AND project=?
+			_, err = tx.Exec(`INSERT INTO visibility(id,misses) SELECT id,? FROM chats WHERE id=? AND agent=? AND node=? AND project=?
  ON CONFLICT(id) DO UPDATE SET misses=CASE WHEN excluded.misses=0 THEN 0 ELSE min(2,misses+1) END
- WHERE (excluded.misses=0 AND misses>0) OR (excluded.misses=1 AND misses<2)`, info == nil, id, agent, q.Project)
+ WHERE (excluded.misses=0 AND misses>0) OR (excluded.misses=1 AND misses<2)`, info == nil, id, who.agent, who.node, q.Project)
 			if err != nil {
 				return r, err
 			}
@@ -99,7 +143,7 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 				continue
 			}
 			if info.UpdatedAt > 0 {
-				_, err = tx.Exec(`UPDATE chats SET seen=? WHERE id=? AND agent=? AND project=? AND seen<>?`, info.UpdatedAt, id, agent, q.Project, info.UpdatedAt)
+				_, err = tx.Exec(`UPDATE chats SET seen=? WHERE id=? AND agent=? AND node=? AND project=? AND seen<>?`, info.UpdatedAt, id, who.agent, who.node, q.Project, info.UpdatedAt)
 				if err != nil {
 					return r, err
 				}
@@ -107,15 +151,15 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 			if utf8.RuneCountInString(info.Title) > 240 {
 				continue
 			}
-			_, err = tx.Exec(`INSERT INTO titles SELECT id,? FROM chats WHERE id=? AND agent=? AND project=?
- ON CONFLICT(id) DO UPDATE SET title=excluded.title WHERE title<>excluded.title`, info.Title, id, agent, q.Project)
+			_, err = tx.Exec(`INSERT INTO titles SELECT id,? FROM chats WHERE id=? AND agent=? AND node=? AND project=?
+ ON CONFLICT(id) DO UPDATE SET title=excluded.title WHERE title<>excluded.title`, info.Title, id, who.agent, who.node, q.Project)
 			if err != nil {
 				return r, err
 			}
 		}
 		return r, nil
 	case "list":
-		rows, e := tx.Query(`SELECT c.id,c.agent,c.name,coalesce(t.title,''),NOT EXISTS(SELECT 1 FROM history_blocks WHERE owner=c.id AND reader=?) FROM directory c LEFT JOIN titles t ON t.id=c.id WHERE c.archived=?
+		rows, e := tx.Query(`SELECT c.id,c.agent,c.node,c.name,coalesce(t.title,''),NOT EXISTS(SELECT 1 FROM history_blocks WHERE owner=c.id AND reader=?) FROM directory c LEFT JOIN titles t ON t.id=c.id WHERE c.archived=?
  ORDER BY (trim(coalesce(t.title,''))<>'') DESC,c.seen DESC,c.id`, q.Chat, q.Archived)
 		if e != nil {
 			return r, e
@@ -123,7 +167,7 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		defer rows.Close()
 		for rows.Next() {
 			var c protocol.Chat
-			if e = rows.Scan(&c.ID, &c.Agent, &c.Name, &c.Title, &c.Shared); e != nil {
+			if e = rows.Scan(&c.ID, &c.Agent, &c.Node, &c.Name, &c.Title, &c.Shared); e != nil {
 				return r, e
 			}
 			r.Chats = append(r.Chats, c)
@@ -132,15 +176,15 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 	case "take":
 		// Retry only after the previous worker's lease expires. Never cross AGY projects.
 		m := &r.Message
-		var senderAgent, title string
-		err = tx.QueryRow(`SELECT m.id,sender,m.dest,coalesce(rm.body,m.body),parent,s.agent,coalesce(l.label,''),coalesce(t.title,''),coalesce(cm.model,'')
+		var senderAgent, senderNode, title string
+		err = tx.QueryRow(`SELECT m.id,sender,m.dest,coalesce(rm.body,m.body),parent,s.agent,s.node,coalesce(l.label,''),coalesce(t.title,''),coalesce(cm.model,'')
  FROM messages m LEFT JOIN room_mail rm ON rm.message_id=m.id LEFT JOIN chat_models cm ON cm.chat_id=m.dest LEFT JOIN delivery_labels l ON l.id=m.id JOIN directory c ON c.id=m.dest AND c.archived=0
  JOIN chats s ON s.id=m.sender LEFT JOIN titles t ON t.id=s.id
-   WHERE (rm.message_id IS NULL OR (rm.closed=0 AND rm.seen IS NOT NULL)) AND c.agent=? AND c.project=? AND m.state IN ('queued','leased') AND ready<=? AND created>?
-   ORDER BY created,m.rowid LIMIT 1`, agent, q.Project, now, now-86400).Scan(
-			&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &senderAgent, &m.Label, &title, &m.Model)
+   WHERE (rm.message_id IS NULL OR (rm.closed=0 AND rm.seen IS NOT NULL)) AND c.agent=? AND c.node=? AND c.project=? AND m.state IN ('queued','leased') AND ready<=? AND created>?
+   ORDER BY created,m.rowid LIMIT 1`, who.agent, who.node, q.Project, now, now-86400).Scan(
+			&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &senderAgent, &senderNode, &m.Label, &title, &m.Model)
 		if errors.Is(err, sql.ErrNoRows) {
-			r.Watch, err = nextWatch(tx, agent, q.Project, now)
+			r.Watch, err = nextWatch(tx, who, q.Project, now)
 			return r, err
 		}
 		if err != nil {
@@ -148,22 +192,23 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		}
 		// Keep the original signature on retries and in the recipient's inbox.
 		if m.Label == "" {
-			m.Label = protocol.MessageLabel(senderAgent, title)
+			m.Label = protocol.MessageLabelForNode(senderAgent, senderNode, title)
 			if _, err = tx.Exec("INSERT INTO delivery_labels VALUES(?,?)", m.ID, m.Label); err != nil {
 				return r, err
 			}
 		}
+		m.Node = senderNode
 		_, err = tx.Exec("UPDATE messages SET state='leased',ready=?,tries=tries+1 WHERE id=?", now+90, m.ID)
 		return r, err
 	case "finished":
-		return r, notifyCreator(tx, agent, q, now)
+		return r, notifyCreator(tx, who, q, now)
 	case "ack", "fail":
 		state := "delivered"
 		if q.Action == "fail" {
 			state = "queued"
 		}
 		res, e := tx.Exec(`UPDATE messages SET state=?,ready=?+min(300,10*tries)
-   WHERE id=? AND state='leased' AND dest IN (SELECT id FROM chats WHERE agent=?)`, state, now, q.Target, agent)
+   WHERE id=? AND state='leased' AND dest IN (SELECT id FROM chats WHERE agent=? AND node=?)`, state, now, q.Target, who.agent, who.node)
 		if e != nil {
 			return r, e
 		}
@@ -179,9 +224,9 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		if utf8.RuneCountInString(q.Text) > 120 || strings.ContainsAny(q.Text, "\n\r\x1b") {
 			return r, errors.New("invalid chat name")
 		}
-		res, e := tx.Exec(`INSERT INTO chats VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+		res, e := tx.Exec(`INSERT INTO chats(id,agent,node,project,name,seen) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
    name=CASE WHEN excluded.name='' THEN chats.name ELSE excluded.name END, project=excluded.project
-   WHERE chats.agent=excluded.agent`, q.Chat, agent, q.Project, q.Text, now)
+   WHERE chats.agent=excluded.agent AND chats.node=excluded.node`, q.Chat, who.agent, who.node, q.Project, q.Text, now)
 		if e != nil {
 			return r, e
 		}
@@ -191,19 +236,19 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		return r, nil
 	}
 	var project string
-	if e := tx.QueryRow("SELECT project FROM chats WHERE id=? AND agent=?", q.Chat, agent).Scan(&project); e != nil {
+	if e := tx.QueryRow("SELECT project FROM chats WHERE id=? AND agent=? AND node=?", q.Chat, who.agent, who.node).Scan(&project); e != nil {
 		return r, errors.New("register this chat first")
 	}
 	switch q.Action {
 	case "room-create", "room-list", "room-send", "room-history", "room-leave", "room-close":
-		return roomAction(tx, agent, q, now)
+		return roomAction(tx, who, q, now)
 	case "lock", "unlock":
-		return lockAction(tx, agent, q, now)
+		return lockAction(tx, who, q, now)
 	case "archive", "restore":
 		res, e := tx.Exec(`INSERT INTO visibility(id,archived)
- SELECT id,? FROM directory WHERE id=? AND (agent=? OR EXISTS(
+ SELECT id,? FROM directory WHERE id=? AND ((agent=? AND node=?) OR EXISTS(
  SELECT 1 FROM creations WHERE child=directory.id AND sender=?))
- ON CONFLICT(id) DO UPDATE SET archived=excluded.archived`, q.Action == "archive", q.Target, agent, q.Chat)
+ ON CONFLICT(id) DO UPDATE SET archived=excluded.archived`, q.Action == "archive", q.Target, who.agent, who.node, q.Chat)
 		if e != nil {
 			return r, e
 		}
@@ -219,11 +264,11 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		return r, err
 	case "inbox":
 		// Count indistinguishable deliveries before limiting the displayed page.
-		rows, e := tx.Query(`SELECT m.id,sender,m.dest,coalesce(rm.body,m.body),parent,m.state,coalesce(l.label,''),
+		rows, e := tx.Query(`SELECT m.id,sender,m.dest,coalesce(rm.body,m.body),parent,m.state,coalesce(l.label,''),s.node,
  coalesce(rm.room_id,''),coalesce(rm.post_id,''),coalesce(rm.seq,0),rm.seen,coalesce(rm.parent_id,''),
  CASE WHEN rm.post_id IS NOT NULL THEN 'room' WHEN w.notice IS NOT NULL THEN 'completion' ELSE 'message' END,
  count(*) FILTER(WHERE m.state IN ('delivered','leased')) OVER (PARTITION BY l.label,coalesce(rm.body,m.body))>1
- FROM messages m LEFT JOIN room_mail rm ON rm.message_id=m.id LEFT JOIN delivery_labels l ON l.id=m.id
+ FROM messages m JOIN chats s ON s.id=m.sender LEFT JOIN room_mail rm ON rm.message_id=m.id LEFT JOIN delivery_labels l ON l.id=m.id
  LEFT JOIN completions w ON w.notice=m.id
  WHERE m.dest=? AND (rm.message_id IS NULL OR (rm.seen IS NOT NULL AND m.state IN ('leased','delivered'))) ORDER BY m.rowid DESC LIMIT 30`, q.Chat)
 		if e != nil {
@@ -232,7 +277,7 @@ func route(tx *sql.Tx, agent string, q protocol.Request, now int64) (r protocol.
 		defer rows.Close()
 		for rows.Next() {
 			var m protocol.Message
-			if e = rows.Scan(&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &m.Status, &m.Label, &m.RoomID, &m.PostID, &m.Seq, &m.After, &m.Parent, &m.Kind, &m.Ambiguous); e != nil {
+			if e = rows.Scan(&m.ID, &m.From, &m.To, &m.Text, &m.Reply, &m.Status, &m.Label, &m.Node, &m.RoomID, &m.PostID, &m.Seq, &m.After, &m.Parent, &m.Kind, &m.Ambiguous); e != nil {
 				return r, e
 			}
 			r.Inbox = append(r.Inbox, m)
