@@ -91,6 +91,9 @@ func serveConn(c *net.UnixConn, db *sql.DB, peers map[uint32]protocol.PeerIdenti
 	case "share", "revoke", "chat-status", "read", "search", "result":
 		c.SetDeadline(time.Now().Add(42 * time.Second))
 		r, err = p.query(db, who, q)
+	case "archive", "restore":
+		c.SetDeadline(time.Now().Add(42 * time.Second))
+		r, err = p.archive(db, who, q, time.Now().Unix())
 	case "take":
 		r.Task = p.poll(who, q.Project)
 		if r.Task == nil {

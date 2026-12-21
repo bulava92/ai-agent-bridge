@@ -135,6 +135,25 @@ func (p *pending) query(db *sql.DB, who actor, q protocol.Request) (protocol.Res
 	return r, nil
 }
 
+func (p *pending) archive(db *sql.DB, who actor, q protocol.Request, now int64) (protocol.Response, error) {
+	var remote actor
+	var project string
+	err := db.QueryRow(`SELECT dst.agent,dst.node,dst.project FROM chats src JOIN directory dst ON dst.id=?
+ WHERE src.id=? AND src.agent=? AND src.node=? AND dst.agent=? AND ((dst.agent=src.agent AND dst.node=src.node)
+ OR EXISTS(SELECT 1 FROM creations WHERE child=dst.id AND sender=src.id))`,
+		q.Target, q.Chat, who.agent, who.node, protocol.Antigravity).Scan(&remote.agent, &remote.node, &project)
+	if err == nil {
+		v, err := p.ask(remote, protocol.Request{Action: q.Action, Chat: q.Chat, Target: q.Target, Project: project})
+		if err != nil {
+			return protocol.Response{}, err
+		}
+		if v.ID != q.Target {
+			return protocol.Response{}, errors.New("unexpected chat")
+		}
+	}
+	return handle(db, who, q, now)
+}
+
 func (p *pending) refreshIDs(db *sql.DB, who actor, project string) []string {
 	key := who.agent + "/" + who.node + "/" + project
 	p.Lock()

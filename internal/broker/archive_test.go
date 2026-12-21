@@ -3,6 +3,7 @@ package broker
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"mandarin/internal/protocol"
 )
@@ -100,4 +101,62 @@ func TestArchiveDirectory(t *testing.T) {
 	check(false, false)
 	run(protocol.Antigravity, present)
 	check(false, true)
+}
+
+func TestArchiveSyncAntigravity(t *testing.T) {
+	db, err := openDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	codex, agy := local(protocol.Codex), actor{protocol.Antigravity, "mac"}
+	if _, err := handle(db, codex, protocol.Request{Action: "register", Chat: ownerID, Project: "-"}, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle(db, agy, protocol.Request{Action: "register", Chat: targetID, Project: "p"}, 10); err != nil {
+		t.Fatal(err)
+	}
+	p := &pending{tasks: map[string]*task{}, refresh: map[string]time.Time{}}
+	req := protocol.Request{Action: "archive", Chat: ownerID, Target: targetID}
+	if _, err := p.archive(db, codex, req, 11); err == nil || p.poll(agy, "p") != nil {
+		t.Fatal("unauthorized archive must fail without dispatching")
+	}
+	if _, err := db.Exec("INSERT INTO creations(sender,child) VALUES(?,?)", ownerID, targetID); err != nil {
+		t.Fatal(err)
+	}
+	run := func(action string, reply protocol.View) error {
+		t.Helper()
+		q := req
+		q.Action = action
+		done := make(chan error, 1)
+		go func() { _, e := p.archive(db, codex, q, 12); done <- e }()
+		var job *protocol.Request
+		for until := time.Now().Add(time.Second); job == nil && time.Now().Before(until); time.Sleep(time.Millisecond) {
+			job = p.poll(agy, "p")
+		}
+		if job == nil || job.Action != action || job.Target != targetID {
+			t.Fatalf("unexpected job: %+v", job)
+		}
+		if err := p.complete(agy, protocol.Request{Key: job.Key, Project: "p", View: &reply}); err != nil {
+			t.Fatal(err)
+		}
+		return <-done
+	}
+	archived := func() bool {
+		var a bool
+		if err := db.QueryRow("SELECT archived FROM directory WHERE id=?", targetID).Scan(&a); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	if err := run("archive", protocol.View{Error: "fail"}); err == nil || archived() {
+		t.Fatal("adapter failure must not archive")
+	}
+	if err := run("archive", protocol.View{ID: targetID}); err != nil || !archived() {
+		t.Fatalf("archive failed: %v", err)
+	}
+	if err := run("restore", protocol.View{ID: targetID}); err != nil || archived() {
+		t.Fatalf("restore failed: %v", err)
+	}
 }

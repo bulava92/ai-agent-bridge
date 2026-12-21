@@ -2,9 +2,15 @@ package client
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"mandarin/internal/protocol"
 )
 
 func TestDirectorySources(t *testing.T) {
@@ -64,5 +70,34 @@ func TestAntigravityPresence(t *testing.T) {
 	}
 	if _, ok := agyTitles(home, ids)[targetID]; ok {
 		t.Fatal("incomplete chat mistaken for deletion")
+	}
+}
+
+func TestAntigravityArchive(t *testing.T) {
+	var got string
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ConversationID string
+			Annotations    struct{ Archived bool }
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		got = fmt.Sprintf("%s|%s|%s|%s|%t", r.URL.Path, r.Header.Get("Connect-Protocol-Version"), r.Header.Get("x-antigravity-csrf-token"), body.ConversationID, body.Annotations.Archived)
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", strings.TrimPrefix(srv.URL, "http://"))
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "tok")
+
+	if v := agyView(protocol.Request{Action: "archive", Chat: ownerID, Target: targetID}); v.Error != "" || v.ID != targetID || got != "/product.v1.ConversationService/UpdateConversation|1|tok|"+targetID+"|true" {
+		t.Fatalf("archive: %+v got=%q", v, got)
+	}
+	if v := agyView(protocol.Request{Action: "restore", Chat: ownerID, Target: targetID}); v.Error != "" || !strings.HasSuffix(got, "|false") {
+		t.Fatalf("restore: %+v got=%q", v, got)
+	}
+	status = http.StatusUnauthorized
+	if v := agyView(protocol.Request{Action: "archive", Chat: ownerID, Target: targetID}); v.Error == "" || strings.Contains(v.Error, "tok") {
+		t.Fatalf("error: %+v", v)
 	}
 }

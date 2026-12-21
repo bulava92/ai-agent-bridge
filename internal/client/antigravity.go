@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,7 +107,36 @@ func agyHistory(r io.Reader, q protocol.Request, v protocol.View) protocol.View 
 	return visible(q, v, entries)
 }
 
+func agySetArchived(id string, archived bool) protocol.View {
+	addr, csrf := os.Getenv("ANTIGRAVITY_LS_ADDRESS"), os.Getenv("ANTIGRAVITY_CSRF_TOKEN")
+	if addr == "" || csrf == "" {
+		return protocol.View{Error: "Antigravity auth unavailable"}
+	}
+	body := fmt.Sprintf(`{"conversationId":%q,"annotations":{"archived":%t}}`, id, archived)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/product.v1.ConversationService/UpdateConversation", strings.NewReader(body))
+	if err != nil {
+		return protocol.View{Error: "invalid Antigravity address"}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	req.Header.Set("x-antigravity-csrf-token", csrf)
+	resp, err := (&http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}).Do(req)
+	if err != nil {
+		return protocol.View{Error: "UpdateConversation unreachable"}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return protocol.View{Error: fmt.Sprintf("UpdateConversation failed (%d)", resp.StatusCode)}
+	}
+	return protocol.View{ID: id}
+}
+
 func agyView(q protocol.Request) protocol.View {
+	if q.Action == "archive" || q.Action == "restore" {
+		return agySetArchived(q.Target, q.Action == "archive")
+	}
 	if q.Action == "check-model" {
 		if !agyModelAvailable(context.Background(), os.Getenv("MANDARIN_AGY_BIN"), q.Model) {
 			return protocol.View{Error: "Antigravity model unavailable or catalog inaccessible"}
