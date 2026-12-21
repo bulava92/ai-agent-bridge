@@ -298,12 +298,16 @@ func route(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Res
 				return r, errors.New("unknown incoming message")
 			}
 		}
-		var active bool
-		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM directory WHERE id=? AND archived=0)", m.To).Scan(&active); err != nil {
+		var dstAgent, dstNode string
+		err = tx.QueryRow("SELECT agent,node FROM directory WHERE id=? AND archived=0", m.To).Scan(&dstAgent, &dstNode)
+		if errors.Is(err, sql.ErrNoRows) || m.To == m.From {
+			return r, errors.New("select another active chat")
+		}
+		if err != nil {
 			return r, err
 		}
-		if m.To == m.From || !active {
-			return r, errors.New("select another active chat")
+		if q.Action == "send" && who.agent == protocol.Antigravity && dstAgent == protocol.Antigravity && dstNode == who.node {
+			r.Hint = "target is a local Antigravity chat on the same node; prefer built-in send_message"
 		}
 		// Suppress repeated sends even when a client retried after losing its response.
 		err = tx.QueryRow(`SELECT id,state FROM messages WHERE id NOT IN (SELECT message_id FROM room_deliveries) AND sender=? AND dest=? AND body=? AND parent=? AND created>? LIMIT 1`, m.From, m.To, m.Text, m.Reply, now-30).Scan(&m.ID, &m.Status)

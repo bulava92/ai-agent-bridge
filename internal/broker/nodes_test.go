@@ -112,10 +112,22 @@ func TestMultiNodeIsolationAndCrossNodeCreate(t *testing.T) {
 	}
 
 	// Message delivery, titles, ack and labels stay isolated across nodes sharing agent+project.
+	if _, err = handle(db, hub, protocol.Request{Action: "register", Chat: childChat, Project: "p1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if localSend, e := handle(db, hub, protocol.Request{Action: "send", Chat: hubChat, Target: childChat, Text: "local"}, now); e != nil || localSend.Hint == "" {
+		t.Fatalf("expected same-node Antigravity hint: %+v err=%v", localSend, e)
+	}
+	if _, err = db.Exec("DELETE FROM messages WHERE dest=?; DELETE FROM chats WHERE id=?", childChat, childChat); err != nil {
+		t.Fatal(err)
+	}
 	msg := func() protocol.Message {
 		r, e := handle(db, hub, protocol.Request{Action: "send", Chat: hubChat, Target: edgeChat, Text: "ping"}, now)
 		if e != nil {
 			t.Fatal(e)
+		}
+		if r.Hint != "" {
+			t.Fatalf("unexpected hint on cross-node send: %q", r.Hint)
 		}
 		return r.Message
 	}()

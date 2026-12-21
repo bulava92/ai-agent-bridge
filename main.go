@@ -193,6 +193,9 @@ func run(args []string) error {
 	if r.RetryAfter > 0 {
 		return fmt.Errorf(`{"error":"room limit reached","retry_after":%d}`, r.RetryAfter)
 	}
+	if r.Hint != "" {
+		fmt.Fprintln(os.Stderr, "hint:", r.Hint)
+	}
 	enc := json.NewEncoder(os.Stdout)
 	if r.View != nil {
 		return enc.Encode(r.View)

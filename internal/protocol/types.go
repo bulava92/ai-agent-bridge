@@ -79,6 +79,7 @@ type Response struct {
 	Post       *Post        `json:",omitempty"`
 	History    *RoomHistory `json:",omitempty"`
 	RetryAfter int64        `json:",omitempty"`
+	Hint       string       `json:",omitempty"`
 	Watch      string
 	Refresh    []string
 	Task       *Request
