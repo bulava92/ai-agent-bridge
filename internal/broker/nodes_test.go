@@ -115,8 +115,8 @@ func TestMultiNodeIsolationAndCrossNodeCreate(t *testing.T) {
 	if _, err = handle(db, hub, protocol.Request{Action: "register", Chat: childChat, Project: "p1"}, now); err != nil {
 		t.Fatal(err)
 	}
-	if localSend, e := handle(db, hub, protocol.Request{Action: "send", Chat: hubChat, Target: childChat, Text: "local"}, now); e != nil || localSend.Hint == "" {
-		t.Fatalf("expected same-node Antigravity hint: %+v err=%v", localSend, e)
+	if _, e := handle(db, hub, protocol.Request{Action: "send", Chat: hubChat, Target: childChat, Text: "local"}, now); e == nil {
+		t.Fatal("expected same-node Antigravity send to be rejected")
 	}
 	if _, err = db.Exec("DELETE FROM messages WHERE dest=?; DELETE FROM chats WHERE id=?", childChat, childChat); err != nil {
 		t.Fatal(err)

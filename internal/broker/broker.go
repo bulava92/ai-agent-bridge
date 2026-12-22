@@ -306,8 +306,11 @@ func route(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Res
 		if err != nil {
 			return r, err
 		}
-		if q.Action == "send" && who.agent == protocol.Antigravity && dstAgent == protocol.Antigravity && dstNode == who.node {
-			r.Hint = "target is a local Antigravity chat on the same node; prefer built-in send_message"
+		if dstAgent == who.agent && dstNode == who.node {
+			return r, errors.New("same-platform chat on the same node; use native messaging instead of Mandarin")
+		}
+		if isAckOnly(m.Text) {
+			return r, errors.New("skip ack-only message; send only a result, plan, question, or blocker")
 		}
 		// Suppress repeated sends even when a client retried after losing its response.
 		err = tx.QueryRow(`SELECT id,state FROM messages WHERE id NOT IN (SELECT message_id FROM room_deliveries) AND sender=? AND dest=? AND body=? AND parent=? AND created>? LIMIT 1`, m.From, m.To, m.Text, m.Reply, now-30).Scan(&m.ID, &m.Status)
@@ -333,6 +336,35 @@ func route(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Res
 		return r, err
 	}
 	return r, errors.New("unknown command")
+}
+
+func isAckOnly(s string) bool {
+	if utf8.RuneCountInString(s) > 80 {
+		return false
+	}
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || (r >= 'а' && r <= 'я') || r == 'ё' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte(' ')
+		}
+	}
+	words := strings.Fields(b.String())
+	if len(words) == 0 {
+		return true
+	}
+	for _, w := range words {
+		switch w {
+		case "ok", "okay", "ack", "got", "it", "roger", "noted", "thanks", "thx", "ty", "copy", "starting", "working",
+			"ок", "окей", "оке", "принял", "приняла", "принято", "задачу", "задача", "взял", "взяла", "беру",
+			"в", "работу", "работе", "работаю", "начинаю", "начал", "начала", "стартую", "понял", "поняла",
+			"понятно", "ясно", "ладно", "хорошо", "спасибо", "спс", "ага", "пошёл", "пошел", "пошла", "делать", "иду", "сейчас":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func expire(db *sql.DB, now time.Time) error {

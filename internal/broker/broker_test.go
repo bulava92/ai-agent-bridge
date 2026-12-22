@@ -47,7 +47,7 @@ func TestChatDelivery(t *testing.T) {
 	reject(protocol.Antigravity, protocol.Request{Action: "register", Chat: a})
 	reject(protocol.Codex, protocol.Request{Action: "send", Chat: a, Target: a, Text: "self"})
 	reject(protocol.Codex, protocol.Request{Action: "send", Chat: a, Target: "other", Text: "unknown"})
-	send := protocol.Request{Action: "send", Chat: b, Target: n, Text: "🍊"}
+	send := protocol.Request{Action: "send", Chat: b, Target: n, Text: "🍊 ping"}
 	msg := must(protocol.Codex, send).Message
 	if msg.ID == "" || must(protocol.Codex, send).Message.ID != msg.ID {
 		t.Fatal("duplicate")
@@ -169,6 +169,32 @@ func TestReplyLabels(t *testing.T) {
 	}
 	platformPairs(t, runPair)
 	for _, agent := range []string{protocol.Codex, protocol.Antigravity, protocol.DeepSeek} {
-		t.Run(agent+"-to-"+agent, func(t *testing.T) { runPair(t, agent, agent) })
+		t.Run(agent+"-to-"+agent+"-blocked", func(t *testing.T) {
+			db, err := openDB(filepath.Join(t.TempDir(), "bridge.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			for _, id := range []string{ownerID, targetID} {
+				if _, err := handle(db, local(agent), protocol.Request{Action: "register", Chat: id, Project: agent}, 100); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := handle(db, local(agent), protocol.Request{Action: "send", Chat: ownerID, Target: targetID, Text: "blocked"}, 100); err == nil {
+				t.Fatal("expected same-platform same-node send to be rejected")
+			}
+		})
 	}
+	t.Run("ack-only-blocked", func(t *testing.T) {
+		for _, text := range []string{"ок", "Ок, принято!", "задачу приняла", "взял в работу, начинаю делать", "Спасибо!", "👍", "Got it, thanks!"} {
+			if !isAckOnly(text) {
+				t.Fatalf("expected ack-only to be blocked: %q", text)
+			}
+		}
+		for _, text := range []string{"Приняла, вот план: правим broker.go", "План: шаг 1, шаг 2", "Готово", "Ок, но уточни ветку", "Тест"} {
+			if isAckOnly(text) {
+				t.Fatalf("expected substantive message to pass: %q", text)
+			}
+		}
+	})
 }
