@@ -36,44 +36,38 @@ func ParseRoom(q *protocol.Request, args []string) error {
 			return roomUsage
 		}
 		q.Target = args[1]
-		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
-		flags.SetOutput(io.Discard)
 		if args[0] == "history" {
-			hasAfter := false
-			rest := args[2:]
-			for i := 0; i < len(rest); i++ {
-				switch rest[i] {
+			switch rest := args[2:]; len(rest) {
+			case 0:
+			case 1:
+				if rest[0] != "--last" {
+					return roomUsage
+				}
+				q.Tail = 40
+			case 2:
+				switch rest[0] {
 				case "--after":
-					if hasAfter || q.Tail > 0 || i+1 >= len(rest) {
-						return roomUsage
-					}
-					v, err := strconv.Atoi(rest[i+1])
+					v, err := strconv.Atoi(rest[1])
 					if err != nil || v < 0 {
 						return roomUsage
 					}
 					q.Offset = v
-					hasAfter = true
-					i++
 				case "--last":
-					if hasAfter || q.Tail > 0 {
+					v, err := strconv.Atoi(rest[1])
+					if err != nil || v < 1 || v > 100 {
 						return roomUsage
 					}
-					if i+1 < len(rest) && len(rest[i+1]) > 0 && rest[i+1][0] != '-' {
-						v, err := strconv.Atoi(rest[i+1])
-						if err != nil || v < 1 || v > 100 {
-							return roomUsage
-						}
-						q.Tail = v
-						i++
-					} else {
-						q.Tail = 40
-					}
+					q.Tail = v
 				default:
 					return roomUsage
 				}
+			default:
+				return roomUsage
 			}
 			return nil
 		}
+		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
 		// Never let a repeated destination silently override the first.
 		for name, field := range map[string]*string{"reply-to": &q.Parent, "key": &q.Key, "to": &q.To} {
 			flags.Func(name, "", func(value string) error {

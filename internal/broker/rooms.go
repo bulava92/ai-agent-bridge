@@ -169,20 +169,14 @@ func roomHistory(tx *sql.Tx, q protocol.Request, room protocol.Room, joined, see
 	}
 	start := max(q.Offset, joined)
 	h := &protocol.RoomHistory{RoomID: room.ID, Members: room.Members, Posts: []protocol.Post{}, Next: start}
-	query := `SELECT id,seq,sender,recipient,body,parent_id,created FROM room_posts
- WHERE room_id=? AND seq>? ORDER BY seq LIMIT 41`
-	limitArg := 0
-	if q.Tail > 0 {
-		query = `SELECT id,seq,sender,recipient,body,parent_id,created FROM room_posts
- WHERE room_id=? AND seq>? ORDER BY seq DESC LIMIT ?`
-		limitArg = q.Tail
-	}
 	var rows *sql.Rows
 	var err error
 	if q.Tail > 0 {
-		rows, err = tx.Query(query, room.ID, start, limitArg)
+		rows, err = tx.Query(`SELECT id,seq,sender,recipient,body,parent_id,created FROM room_posts
+ WHERE room_id=? AND seq>? ORDER BY seq DESC LIMIT ?`, room.ID, start, q.Tail)
 	} else {
-		rows, err = tx.Query(query, room.ID, start)
+		rows, err = tx.Query(`SELECT id,seq,sender,recipient,body,parent_id,created FROM room_posts
+ WHERE room_id=? AND seq>? ORDER BY seq LIMIT 41`, room.ID, start)
 	}
 	if err != nil {
 		return nil, err
