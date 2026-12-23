@@ -4,11 +4,12 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"strconv"
 
 	"mandarin/internal/protocol"
 )
 
-var roomUsage = errors.New("mandarin room create NAME UUID... | list | send ROOM_ID (--to UUID | --all) [--reply-to POST_ID] [--key KEY] TEXT | history ROOM_ID [--after SEQ] | leave/close ROOM_ID")
+var roomUsage = errors.New("mandarin room create NAME UUID... | list | send ROOM_ID (--to UUID | --all) [--reply-to POST_ID] [--key KEY] TEXT | history ROOM_ID [--after SEQ | --last [N]] | leave/close ROOM_ID")
 
 func ParseRoom(q *protocol.Request, args []string) error {
 	if len(args) == 0 {
@@ -38,9 +39,38 @@ func ParseRoom(q *protocol.Request, args []string) error {
 		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		if args[0] == "history" {
-			flags.IntVar(&q.Offset, "after", 0, "")
-			if flags.Parse(args[2:]) != nil || flags.NArg() != 0 || q.Offset < 0 {
-				return roomUsage
+			hasAfter := false
+			rest := args[2:]
+			for i := 0; i < len(rest); i++ {
+				switch rest[i] {
+				case "--after":
+					if hasAfter || q.Tail > 0 || i+1 >= len(rest) {
+						return roomUsage
+					}
+					v, err := strconv.Atoi(rest[i+1])
+					if err != nil || v < 0 {
+						return roomUsage
+					}
+					q.Offset = v
+					hasAfter = true
+					i++
+				case "--last":
+					if hasAfter || q.Tail > 0 {
+						return roomUsage
+					}
+					if i+1 < len(rest) && len(rest[i+1]) > 0 && rest[i+1][0] != '-' {
+						v, err := strconv.Atoi(rest[i+1])
+						if err != nil || v < 1 || v > 100 {
+							return roomUsage
+						}
+						q.Tail = v
+						i++
+					} else {
+						q.Tail = 40
+					}
+				default:
+					return roomUsage
+				}
 			}
 			return nil
 		}

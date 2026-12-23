@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -160,16 +161,35 @@ func roomHistory(tx *sql.Tx, q protocol.Request, room protocol.Room, joined, see
 	if q.Offset < 0 || q.Offset > room.Last {
 		return nil, errors.New("invalid history cursor")
 	}
+	if q.Tail < 0 || q.Tail > 100 {
+		return nil, errors.New("invalid tail count")
+	}
+	if q.Tail > 0 && q.Offset > 0 {
+		return nil, errors.New("use --after or --last, not both")
+	}
 	start := max(q.Offset, joined)
 	h := &protocol.RoomHistory{RoomID: room.ID, Members: room.Members, Posts: []protocol.Post{}, Next: start}
-	rows, err := tx.Query(`SELECT id,seq,sender,recipient,body,parent_id,created FROM room_posts
- WHERE room_id=? AND seq>? ORDER BY seq LIMIT 41`, room.ID, start)
+	query := `SELECT id,seq,sender,recipient,body,parent_id,created FROM room_posts
+ WHERE room_id=? AND seq>? ORDER BY seq LIMIT 41`
+	limitArg := 0
+	if q.Tail > 0 {
+		query = `SELECT id,seq,sender,recipient,body,parent_id,created FROM room_posts
+ WHERE room_id=? AND seq>? ORDER BY seq DESC LIMIT ?`
+		limitArg = q.Tail
+	}
+	var rows *sql.Rows
+	var err error
+	if q.Tail > 0 {
+		rows, err = tx.Query(query, room.ID, start, limitArg)
+	} else {
+		rows, err = tx.Query(query, room.ID, start)
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		if len(h.Posts) == 40 {
+		if q.Tail == 0 && len(h.Posts) == 40 {
 			h.More = true
 			break
 		}
@@ -179,13 +199,20 @@ func roomHistory(tx *sql.Tx, q protocol.Request, room protocol.Room, joined, see
 		}
 		post.All = post.To == ""
 		h.Posts = append(h.Posts, post)
-		h.Next = post.Seq
+		if q.Tail == 0 {
+			h.Next = post.Seq
+		}
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
 	if err = rows.Close(); err != nil {
 		return nil, err
+	}
+	if q.Tail > 0 && len(h.Posts) > 0 {
+		slices.Reverse(h.Posts)
+		h.Next = h.Posts[len(h.Posts)-1].Seq
+		start = h.Posts[0].Seq - 1
 	}
 	// A notification or a jump ahead must never mark earlier posts as read.
 	if start <= seen && h.Next > seen {

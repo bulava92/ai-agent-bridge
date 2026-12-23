@@ -195,6 +195,12 @@ func TestRoomPagesAndDepth(t *testing.T) {
 	if h.More || h.Next != 43 || len(h.Posts) != 3 {
 		t.Fatal("page two")
 	}
+	tail := f.run(targetID, protocol.Request{Action: "room-history", Tail: 5}).History
+	if tail.More || tail.Next != 43 || len(tail.Posts) != 5 || tail.Posts[0].Seq != 39 || tail.Posts[4].Seq != 43 {
+		t.Fatal("room tail")
+	}
+	f.deny(targetID, protocol.Request{Action: "room-history", Offset: 1, Tail: 5})
+	f.deny(targetID, protocol.Request{Action: "room-history", Tail: 101})
 }
 
 func TestRoomCreationBudget(t *testing.T) {

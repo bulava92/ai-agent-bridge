@@ -23,6 +23,7 @@ type Request struct {
 	Key      string
 	Title    string
 	Offset   int
+	Tail     int `json:",omitempty"`
 	View     *View
 	Action   string
 	Chat     string

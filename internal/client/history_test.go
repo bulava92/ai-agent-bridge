@@ -49,6 +49,26 @@ func TestVisibleContent(t *testing.T) {
 	if page.Next != 40 || len(page.Entries) != 40 {
 		t.Fatal("pagination")
 	}
+	all := make([]protocol.Entry, 50)
+	for i := range all {
+		all[i] = protocol.Entry{Role: "assistant", Text: strings.Repeat("x", 1) + string(rune('a'+(i%26)))}
+	}
+	all[49].Text = "tail-end"
+	tail := visible(protocol.Request{Action: "read", Tail: 3}, protocol.View{}, all)
+	if tail.Next != 0 || len(tail.Entries) != 3 || tail.Entries[2].Text != "tail-end" || tail.Entries[0].Text != all[47].Text {
+		t.Fatal("tail read")
+	}
+	var q protocol.Request
+	if ParseRoom(&q, strings.Fields("history r --last 5")) != nil || q.Tail != 5 || q.Offset != 0 {
+		t.Fatal("parse room --last 5")
+	}
+	q = protocol.Request{}
+	if ParseRoom(&q, strings.Fields("history r --last")) != nil || q.Tail != 40 {
+		t.Fatal("parse room --last default")
+	}
+	if ParseRoom(&protocol.Request{}, strings.Fields("history r --after 1 --last 5")) == nil {
+		t.Fatal("parse room both flags")
+	}
 }
 
 func TestCompletionRequiresAnswer(t *testing.T) {

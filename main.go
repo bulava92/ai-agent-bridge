@@ -18,7 +18,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | lock [--ttl MIN] [--note TEXT] PATH... | unlock [PATH...] | locks [PATH...] | share/revoke/chat-status/result UUID | read UUID [offset] | search UUID phrase [offset] | create [--model MODEL] reference-UUID title prompt")
+		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | lock [--ttl MIN] [--note TEXT] PATH... | unlock [PATH...] | locks [PATH...] | share/revoke/chat-status/result UUID | read UUID [offset | --last [N]] | search UUID phrase [offset | --last [N]] | create [--model MODEL] reference-UUID title prompt")
 	}
 	if err := protocol.LoadConfig(); err != nil {
 		return err
@@ -84,13 +84,25 @@ func run(args []string) error {
 		case "create":
 			n = 4
 		}
-		if len(args) == n+1 && (q.Action == "search" || q.Action == "read") {
-			offset, e := strconv.Atoi(args[n])
-			if e != nil || offset < 0 {
-				return errors.New("expected a nonnegative offset")
+		if (q.Action == "search" || q.Action == "read") && len(args) > n {
+			if args[n] == "--last" && (len(args) == n+1 || len(args) == n+2) {
+				q.Tail = 40
+				if len(args) == n+2 {
+					tail, e := strconv.Atoi(args[n+1])
+					if e != nil || tail < 1 || tail > 100 {
+						return errors.New("expected --last count in 1..100")
+					}
+					q.Tail = tail
+				}
+				args = args[:n]
+			} else if len(args) == n+1 {
+				offset, e := strconv.Atoi(args[n])
+				if e != nil || offset < 0 {
+					return errors.New("expected a nonnegative offset")
+				}
+				q.Offset = offset
+				args = args[:n]
 			}
-			q.Offset = offset
-			args = args[:n]
 		}
 		if len(args) != n || !protocol.UUID.MatchString(args[1]) {
 			return errors.New("expected chat UUID and command arguments")

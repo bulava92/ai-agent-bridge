@@ -26,6 +26,24 @@ func visible(q protocol.Request, v protocol.View, entries []protocol.Entry) prot
 		}
 		entries = matches
 	}
+	if q.Tail > 0 && (q.Action == "read" || q.Action == "search") {
+		size := 0
+		start := len(entries)
+		for i := len(entries) - 1; i >= 0 && len(entries)-i <= q.Tail; i-- {
+			e := entries[i]
+			if len(e.Text) > 128000 {
+				e.Text = string([]rune(e.Text)[:32000]) + "…"
+			}
+			if start < len(entries) && size >= 100000 {
+				break
+			}
+			entries[i] = e
+			size += len(e.Text)
+			start = i
+		}
+		v.Entries = append(v.Entries, entries[start:]...)
+		return v
+	}
 	if q.Offset >= len(entries) {
 		return v
 	}
