@@ -45,6 +45,7 @@ func (p *pending) create(db *sql.DB, who, remote actor, q protocol.Request) (pro
 		return r, e
 	}
 	v.Model = q.Model
+	v.Effort = q.Effort
 	r.View = &v
 	return r, tx.Commit()
 }
@@ -56,20 +57,31 @@ func (p *pending) checkModel(remote actor, q *protocol.Request) error {
 	if q.Model != "" && !protocol.ModelID.MatchString(q.Model) {
 		return errors.New("invalid model ID")
 	}
-	if q.Model != "" && remote.agent != protocol.DeepSeek {
-		checked, err := p.ask(remote, protocol.Request{Action: "check-model", Project: q.Project, Target: q.Target, Chat: q.Chat, Model: q.Model})
+	if q.Effort != "" {
+		if !protocol.EffortLevel.MatchString(q.Effort) {
+			return errors.New("invalid reasoning effort")
+		}
+		if remote.agent != protocol.Codex {
+			return errors.New("reasoning effort is only supported for Codex")
+		}
+	}
+	if (q.Model != "" && remote.agent != protocol.DeepSeek) || q.Effort != "" {
+		checked, err := p.ask(remote, protocol.Request{Action: "check-model", Project: q.Project, Target: q.Target, Chat: q.Chat, Model: q.Model, Effort: q.Effort})
 		if err != nil {
 			return err
 		}
-		if checked.Model != q.Model {
+		if q.Model != "" && checked.Model != q.Model {
 			return errors.New("unconfirmed model")
+		}
+		if q.Effort != "" && checked.Effort != q.Effort {
+			return errors.New("unconfirmed reasoning effort")
 		}
 	}
 	return nil
 }
 
 func (p *pending) startChat(db *sql.DB, who, remote actor, q protocol.Request) (protocol.View, error) {
-	start := protocol.Request{Action: "create", Project: q.Project, Target: q.Target, Chat: q.Chat, Title: q.Title, Model: q.Model}
+	start := protocol.Request{Action: "create", Project: q.Project, Target: q.Target, Chat: q.Chat, Title: q.Title, Model: q.Model, Effort: q.Effort}
 	var senderTitle string
 	if err := db.QueryRow("SELECT coalesce((SELECT title FROM titles WHERE id=?),'')", q.Chat).Scan(&senderTitle); err != nil {
 		return protocol.View{}, err

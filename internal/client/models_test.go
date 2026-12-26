@@ -95,11 +95,27 @@ func TestCodexModel(t *testing.T) {
 			case "initialized":
 				continue
 			case "model/list":
-				response["data"] = []map[string]string{{"model": "example-model"}}
-			case "turn/start", "thread/name/set":
+				response["data"] = []map[string]any{{
+					"model":     "example-model",
+					"isDefault": true,
+					"supportedReasoningEfforts": []map[string]string{
+						{"reasoningEffort": "medium"},
+						{"reasoningEffort": "high"},
+					},
+				}}
+			case "thread/read":
+				response["thread"] = map[string]any{"id": req.Params["threadId"], "cwd": "/tmp/ref-project"}
+			case "turn/start":
+				if want, ok := req.Params["effort"]; ok && want != "high" {
+					t.Error("wrong effort", want)
+				}
+			case "thread/name/set":
 			case "thread/start":
 				if req.Params["model"] != "example-model" {
 					t.Error("wrong model")
+				}
+				if req.Params["cwd"] != "" && req.Params["cwd"] != "/tmp/ref-project" {
+					t.Error("wrong cwd", req.Params["cwd"])
 				}
 				response["thread"] = map[string]string{"id": ownerID}
 			default:
@@ -121,6 +137,33 @@ func TestCodexModel(t *testing.T) {
 	}
 	if v := codexView(protocol.Request{Action: "check-model", Model: "unknown"}); !strings.Contains(v.Error, "unavailable") {
 		t.Fatal(v)
+	}
+	if v := codexView(protocol.Request{Action: "check-model", Model: "example-model", Effort: "high"}); v.Model != "example-model" || v.Effort != "high" {
+		t.Fatal(v)
+	}
+	if v := codexView(protocol.Request{Action: "check-model", Effort: "medium"}); v.Effort != "medium" {
+		t.Fatal(v)
+	}
+	if v := codexView(protocol.Request{Action: "check-model", Model: "example-model", Effort: "ultra"}); !strings.Contains(v.Error, "unavailable") {
+		t.Fatal(v)
+	}
+	if v := codexView(protocol.Request{Action: "create", Target: "00000000-0000-0000-0000-000000000099", Model: "example-model", Effort: "high"}); v.ID != ownerID {
+		t.Fatal(v)
+	}
+}
+
+func TestCreateEffortFlags(t *testing.T) {
+	for _, v := range []string{"", "HIGH", "a b", "x/y", strings.Repeat("a", 33)} {
+		if _, err := CreateArgs([]string{"create", "--effort", v, ownerID, "t", "p"}, &protocol.Request{}); err == nil {
+			t.Fatal(v)
+		}
+	}
+	for _, flags := range []string{"--model example-v1 --effort high", "--effort=xhigh --model=example-v1"} {
+		q := protocol.Request{Action: "create"}
+		args, err := CreateArgs(strings.Fields("create "+flags+" "+ownerID+" title prompt"), &q)
+		if err != nil || q.Model != "example-v1" || (q.Effort != "high" && q.Effort != "xhigh") || len(args) != 4 {
+			t.Fatal(args, q, err)
+		}
 	}
 }
 

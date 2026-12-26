@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -81,4 +82,25 @@ func TestCreateModel(t *testing.T) {
 			t.Fatal("model binding", err)
 		}
 	})
+}
+
+func TestCreateEffortRestriction(t *testing.T) {
+	db, err := openDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now().Unix()
+	for _, reg := range []struct {
+		agent, chat string
+	}{{protocol.Codex, ownerID}, {protocol.Antigravity, targetID}} {
+		if _, err := handle(db, local(reg.agent), protocol.Request{Action: "register", Chat: reg.chat, Project: reg.agent}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &pending{tasks: map[string]*task{}}
+	_, err = p.query(db, local(protocol.Codex), protocol.Request{Action: "create", Chat: ownerID, Target: targetID, Title: "T", Text: "P", Effort: "high"})
+	if err == nil || !strings.Contains(err.Error(), "only supported for Codex") {
+		t.Fatal("expected Codex-only effort error, got:", err)
+	}
 }

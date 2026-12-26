@@ -26,6 +26,14 @@ func CreateArgs(args []string, q *protocol.Request) ([]string, error) {
 				return nil, errors.New("invalid model ID")
 			}
 			q.Model = value
+		case opt == "--effort" && q.Effort == "":
+			if !inline && len(rest) > 0 {
+				value, rest = rest[0], rest[1:]
+			}
+			if !protocol.EffortLevel.MatchString(value) {
+				return nil, errors.New("invalid reasoning effort")
+			}
+			q.Effort = value
 		default:
 			return nil, errors.New("unknown or duplicate create option")
 		}
@@ -62,25 +70,66 @@ func agyModelAvailable(ctx context.Context, bin, id string) bool {
 	return false
 }
 
-func codexModelAvailable(ws *websocket.Conn, id string) bool {
-	if !protocol.ModelID.MatchString(id) {
+func codexEffortSupported(efforts []struct{ ReasoningEffort string }, want string) bool {
+	for _, e := range efforts {
+		if e.ReasoningEffort == want {
+			return true
+		}
+	}
+	return false
+}
+
+func codexModelAvailable(ws *websocket.Conn, id, effort string) bool {
+	if id != "" && !protocol.ModelID.MatchString(id) {
 		return false
 	}
+	if effort != "" && !protocol.EffortLevel.MatchString(effort) {
+		return false
+	}
+	if id == "" && effort == "" {
+		return true
+	}
 	params := map[string]any{"limit": 100}
+	anyEffort := false
+	hasDefault := false
+	defaultSupportsEffort := false
 	for {
 		var page struct {
-			Data       []struct{ ID, Model string }
+			Data []struct {
+				ID                        string
+				Model                     string
+				IsDefault                 bool
+				SupportedReasoningEfforts []struct{ ReasoningEffort string }
+			}
 			NextCursor string
 		}
 		if rpc(ws, "model/list", params, &page) != nil {
 			return false
 		}
 		for _, m := range page.Data {
-			if m.Model == id || m.ID == id {
-				return true
+			if id != "" {
+				if m.Model == id || m.ID == id {
+					return effort == "" || codexEffortSupported(m.SupportedReasoningEfforts, effort)
+				}
+				continue
+			}
+			if codexEffortSupported(m.SupportedReasoningEfforts, effort) {
+				anyEffort = true
+				if m.IsDefault {
+					defaultSupportsEffort = true
+				}
+			}
+			if m.IsDefault {
+				hasDefault = true
 			}
 		}
 		if page.NextCursor == "" || params["cursor"] == page.NextCursor {
+			if id == "" {
+				if hasDefault {
+					return defaultSupportsEffort
+				}
+				return anyEffort
+			}
 			return false
 		}
 		params["cursor"] = page.NextCursor

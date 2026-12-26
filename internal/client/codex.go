@@ -17,9 +17,13 @@ import (
 )
 
 // A failed title refresh must not cause a second turn.
-func startCodexTurn(ws *websocket.Conn, id, title, text string) (string, error) {
+func startCodexTurn(ws *websocket.Conn, id, title, text, effort string) (string, error) {
 	input := []map[string]string{{"type": "text", "text": text}}
-	if err := rpc(ws, "turn/start", map[string]any{"threadId": id, "input": input}, nil); err != nil {
+	params := map[string]any{"threadId": id, "input": input}
+	if effort != "" {
+		params["effort"] = effort
+	}
+	if err := rpc(ws, "turn/start", params, nil); err != nil {
 		return "", err
 	}
 	if rpc(ws, "thread/name/set", map[string]string{"threadId": id, "name": title}, nil) != nil {
@@ -91,7 +95,7 @@ func CodexWorker() {
 }
 
 type thread struct {
-	ID, Name string
+	ID, Name, Cwd string
 	Status   struct{ Type string }
 	Turns    []struct {
 		Status string
@@ -151,13 +155,20 @@ func codexView(q protocol.Request) protocol.View {
 	defer ws.Close()
 	var out struct{ Thread thread }
 	if q.Action == "check-model" {
-		if !codexModelAvailable(ws, q.Model) {
-			return protocol.View{Error: "Codex model unavailable"}
+		if !codexModelAvailable(ws, q.Model, q.Effort) {
+			return protocol.View{Error: "Codex model or effort unavailable"}
 		}
-		return protocol.View{Model: q.Model}
+		return protocol.View{Model: q.Model, Effort: q.Effort}
 	}
 	if q.Action == "create" {
-		params := map[string]any{"cwd": os.Getenv("MANDARIN_WORKSPACE"), "ephemeral": false}
+		cwd := os.Getenv("MANDARIN_WORKSPACE")
+		if q.Target != "" {
+			var ref struct{ Thread thread }
+			if rpc(ws, "thread/read", map[string]any{"threadId": q.Target, "includeTurns": false}, &ref) == nil && ref.Thread.Cwd != "" {
+				cwd = ref.Thread.Cwd
+			}
+		}
+		params := map[string]any{"cwd": cwd, "ephemeral": false}
 		if q.Model != "" {
 			params["model"] = q.Model
 		}
@@ -166,7 +177,7 @@ func codexView(q protocol.Request) protocol.View {
 		}
 		id := out.Thread.ID
 		v := protocol.View{ID: id, State: "active"}
-		if v.Title, err = startCodexTurn(ws, id, q.Title, q.Text); err != nil {
+		if v.Title, err = startCodexTurn(ws, id, q.Title, q.Text, q.Effort); err != nil {
 			v.State = "turn_failed"
 		}
 		return v

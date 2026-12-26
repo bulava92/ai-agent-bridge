@@ -10,6 +10,7 @@ import (
 )
 
 var ModelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$`)
+var EffortLevel = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 func Setting(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {

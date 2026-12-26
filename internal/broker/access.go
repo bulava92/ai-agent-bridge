@@ -98,7 +98,7 @@ func (p *pending) query(db *sql.DB, who actor, q protocol.Request) (protocol.Res
 	if err != nil {
 		return r, err
 	}
-	q = protocol.Request{Action: q.Action, Chat: q.Chat, Target: q.Target, Text: q.Text, Title: q.Title, Model: q.Model, Offset: q.Offset, Project: project}
+	q = protocol.Request{Action: q.Action, Chat: q.Chat, Target: q.Target, Text: q.Text, Title: q.Title, Model: q.Model, Effort: q.Effort, Offset: q.Offset, Project: project}
 	switch q.Action {
 	case "share":
 		_, err = db.Exec("DELETE FROM history_blocks WHERE owner=? AND reader=?", q.Chat, q.Target)

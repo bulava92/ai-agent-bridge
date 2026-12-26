@@ -12,6 +12,7 @@ type Request struct {
 	Agent    string   `json:",omitempty"`
 	WaitSec  int      `json:",omitempty"`
 	Model    string   `json:",omitempty"`
+	Effort   string   `json:",omitempty"`
 	Members  []string `json:",omitempty"`
 	Paths    []string `json:",omitempty"`
 	TTL      int      `json:",omitempty"`
@@ -98,6 +99,7 @@ type Entry struct {
 
 type View struct {
 	Model   string  `json:"model,omitempty"`
+	Effort  string  `json:"effort,omitempty"`
 	ID      string  `json:"id"`
 	Title   string  `json:"title,omitempty"`
 	State   string  `json:"state,omitempty"`

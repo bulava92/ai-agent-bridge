@@ -18,7 +18,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | lock [--ttl MIN] [--note TEXT] PATH... | unlock [PATH...] | locks [PATH...] | share/revoke/chat-status/result UUID | read UUID [offset | --last [N]] | search UUID phrase [offset | --last [N]] | create [--model MODEL] reference-UUID title prompt")
+		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | lock [--ttl MIN] [--note TEXT] PATH... | unlock [PATH...] | locks [PATH...] | share/revoke/chat-status/result UUID | read UUID [offset | --last [N]] | search UUID phrase [offset | --last [N]] | create [--model MODEL] [--effort LEVEL] reference-UUID title prompt")
 	}
 	if err := protocol.LoadConfig(); err != nil {
 		return err
