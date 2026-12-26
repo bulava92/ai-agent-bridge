@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 380" width="820" height="380" role="img" aria-label="Mandarin Bridge: Mac and DEV Server GPT and Antigravity messaging">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f131c" />
+      <stop offset="100%" stop-color="#171d2b" />
+    </linearGradient>
+    <linearGradient id="tangerine" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff9f43" />
+      <stop offset="100%" stop-color="#f76b1c" />
+    </linearGradient>
+    <linearGradient id="gpt" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10b981" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+    <linearGradient id="agy" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#8b5cf6" />
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="b" />
+      <feMerge>
+        <feMergeNode in="b" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <style>
+      .t { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .flow { stroke-dasharray: 6 6; animation: dash 1.8s linear infinite; }
+      @keyframes dash { to { stroke-dashoffset: -24; } }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="820" height="380" rx="20" fill="url(#bg)" />
+
+  <!-- MAC node -->
+  <rect x="24" y="24" width="256" height="332" rx="18" fill="#161b26" stroke="#2a3347" stroke-width="1.5" />
+  <text x="44" y="54" class="t" fill="#f3f4f6" font-size="15" font-weight="700">Mac</text>
+  <text x="260" y="54" text-anchor="end" class="t" fill="#94a3b8" font-size="12">SSH remote-stream</text>
+
+  <!-- Mac GPT -->
+  <rect x="42" y="74" width="220" height="100" rx="14" fill="#10141e" stroke="#10b981" stroke-opacity="0.55" stroke-width="1.5" />
+  <circle cx="72" cy="108" r="17" fill="url(#gpt)" />
+  <text x="72" y="113" text-anchor="middle" class="t" fill="#ffffff" font-size="12" font-weight="700">GPT</text>
+  <text x="100" y="104" class="t" fill="#f8fafc" font-size="14" font-weight="600">GPT · Codex</text>
+  <text x="100" y="122" class="t" fill="#94a3b8" font-size="12">Codex Desktop</text>
+  <rect x="54" y="138" width="196" height="24" rx="7" fill="#182030" />
+  <text x="64" y="154" class="t" fill="#a7f3d0" font-size="12">app-server daemon ✓</text>
+
+  <!-- Mac Antigravity -->
+  <rect x="42" y="232" width="220" height="100" rx="14" fill="#10141e" stroke="#6366f1" stroke-opacity="0.55" stroke-width="1.5" />
+  <circle cx="72" cy="266" r="17" fill="url(#agy)" />
+  <text x="72" y="271" text-anchor="middle" class="t" fill="#ffffff" font-size="12" font-weight="700">AGY</text>
+  <text x="100" y="262" class="t" fill="#f8fafc" font-size="14" font-weight="600">Antigravity</text>
+  <text x="100" y="280" class="t" fill="#94a3b8" font-size="12">Local client</text>
+  <rect x="54" y="296" width="196" height="24" rx="7" fill="#182030" />
+  <text x="64" y="312" class="t" fill="#c7d2fe" font-size="12">mandarin CLI ✓</text>
+
+  <!-- Internal Mac cross-platform link -->
+  <path d="M 152 174 L 152 232" stroke="#f59e0b" stroke-opacity="0.7" stroke-width="2" class="flow" fill="none" />
+
+  <!-- DEV SERVER node -->
+  <rect x="540" y="24" width="256" height="332" rx="18" fill="#161b26" stroke="#2a3347" stroke-width="1.5" />
+  <text x="560" y="54" class="t" fill="#f3f4f6" font-size="15" font-weight="700">DEV Server</text>
+  <text x="776" y="54" text-anchor="end" class="t" fill="#94a3b8" font-size="12">linux</text>
+
+  <!-- Server GPT -->
+  <rect x="558" y="74" width="220" height="100" rx="14" fill="#10141e" stroke="#10b981" stroke-opacity="0.55" stroke-width="1.5" />
+  <circle cx="588" cy="108" r="17" fill="url(#gpt)" />
+  <text x="588" y="113" text-anchor="middle" class="t" fill="#ffffff" font-size="12" font-weight="700">GPT</text>
+  <text x="616" y="104" class="t" fill="#f8fafc" font-size="14" font-weight="600">GPT · Codex</text>
+  <text x="616" y="122" class="t" fill="#94a3b8" font-size="12">codex-worker</text>
+  <rect x="570" y="138" width="196" height="24" rx="7" fill="#182030" />
+  <text x="580" y="154" class="t" fill="#a7f3d0" font-size="12">unix:// socket ✓</text>
+
+  <!-- Server Antigravity -->
+  <rect x="558" y="232" width="220" height="100" rx="14" fill="#10141e" stroke="#6366f1" stroke-opacity="0.55" stroke-width="1.5" />
+  <circle cx="588" cy="266" r="17" fill="url(#agy)" />
+  <text x="588" y="271" text-anchor="middle" class="t" fill="#ffffff" font-size="12" font-weight="700">AGY</text>
+  <text x="616" y="262" class="t" fill="#f8fafc" font-size="14" font-weight="600">Antigravity</text>
+  <text x="616" y="280" class="t" fill="#94a3b8" font-size="12">Server agent</text>
+  <rect x="570" y="296" width="196" height="24" rx="7" fill="#182030" />
+  <text x="580" y="312" class="t" fill="#c7d2fe" font-size="12">unix socket ✓</text>
+
+  <!-- Internal Server cross-platform link -->
+  <path d="M 668 174 L 668 232" stroke="#f59e0b" stroke-opacity="0.7" stroke-width="2" class="flow" fill="none" />
+
+  <!-- Bridge paths -->
+  <path d="M 262 124 C 330 124, 340 176, 370 182" stroke="#10b981" stroke-opacity="0.75" stroke-width="2.2" class="flow" fill="none" />
+  <path d="M 262 282 C 330 282, 340 206, 370 200" stroke="#6366f1" stroke-opacity="0.75" stroke-width="2.2" class="flow" fill="none" />
+  <path d="M 558 124 C 490 124, 480 176, 450 182" stroke="#10b981" stroke-opacity="0.75" stroke-width="2.2" class="flow" fill="none" />
+  <path d="M 558 282 C 490 282, 480 206, 450 200" stroke="#6366f1" stroke-opacity="0.75" stroke-width="2.2" class="flow" fill="none" />
+
+  <!-- Floating message bubbles (sized generously for crisp padding) -->
+  <g>
+    <rect x="315" y="76" width="190" height="28" rx="14" fill="#10b981" />
+    <text x="410" y="94" text-anchor="middle" class="t" fill="#ffffff" font-size="12" font-weight="600">create --model --effort</text>
+  </g>
+  <g>
+    <rect x="315" y="296" width="190" height="28" rx="14" fill="#6366f1" />
+    <text x="410" y="314" text-anchor="middle" class="t" fill="#ffffff" font-size="12" font-weight="600">send · reply · watch ✓</text>
+  </g>
+
+  <!-- Central Mandarin Hub -->
+  <g filter="url(#glow)">
+    <circle cx="410" cy="190" r="42" fill="url(#tangerine)" />
+    <path d="M 410 148 C 415 135, 431 133, 433 144 C 424 150, 415 151, 410 148 Z" fill="#22c55e" />
+    <path d="M 410 150 L 410 140" stroke="#15803d" stroke-width="2.2" stroke-linecap="round" />
+    <text x="410" y="195" text-anchor="middle" class="t" fill="#ffffff" font-size="14" font-weight="700">Mandarin</text>
+  </g>
+  <text x="410" y="252" text-anchor="middle" class="t" fill="#94a3b8" font-size="12">Unix socket · SQLite · SSH</text>
+</svg>

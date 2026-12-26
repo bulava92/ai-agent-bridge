@@ -2,6 +2,8 @@
 
 Локальный Go-мост между чатами Codex, Antigravity и DeepSeek на одном Linux-хосте с очередью SQLite, Unix-сокетом, комнатами и уведомлениями.
 
+![Mandarin Bridge](docs/mandarin-bridge.svg)
+
 ## Стек и границы
 - **Стек:** Go `1.24.0`, `modernc.org/sqlite`, `gorilla/websocket`, `google/uuid`, `systemd`.
 - **Тип:** локальный CLI/брокер и фоновые клиенты-адаптеры.
