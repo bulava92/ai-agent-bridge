@@ -183,6 +183,21 @@ func codexView(q protocol.Request) protocol.View {
 		return v
 	}
 	// Avoid fetching a busy thread's entire history on each completion check.
+	if q.Action == "archive" || q.Action == "restore" {
+		wantArchived := q.Action == "archive"
+		method := "thread/archive"
+		if !wantArchived {
+			method = "thread/unarchive"
+		}
+		if err := rpc(ws, method, map[string]any{"threadId": q.Target}, nil); err != nil {
+			var chk struct{ Data []threadSummary }
+			params := map[string]any{"includedThreadIds": []string{q.Target}, "archived": wantArchived, "modelProviders": []string{}, "limit": 1}
+			if rpc(ws, "thread/list", params, &chk) != nil || len(chk.Data) == 0 {
+				return protocol.View{Error: method + " failed"}
+			}
+		}
+		return protocol.View{ID: q.Target}
+	}
 	if q.Action == "watch" {
 		var meta struct{ Thread thread }
 		if rpc(ws, "thread/read", map[string]any{"threadId": q.Target, "includeTurns": false}, &meta) != nil || meta.Thread.Status.Type == "active" {

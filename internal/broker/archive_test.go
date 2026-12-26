@@ -48,10 +48,7 @@ func TestArchiveDirectory(t *testing.T) {
 	send := protocol.Request{Action: "send", Chat: ownerID, Target: targetID, Text: "pending"}
 	msg := run(protocol.Codex, send).Message
 	archive := protocol.Request{Action: "archive", Chat: ownerID, Target: targetID}
-	if _, err := handle(db, local(protocol.Codex), archive, 10); err == nil {
-		t.Fatal("foreign archive")
-	}
-	run(protocol.Antigravity, protocol.Request{Action: "archive", Chat: targetID, Target: targetID})
+	run(protocol.Codex, archive)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -119,12 +116,6 @@ func TestArchiveSyncAntigravity(t *testing.T) {
 	}
 	p := &pending{tasks: map[string]*task{}, refresh: map[string]time.Time{}}
 	req := protocol.Request{Action: "archive", Chat: ownerID, Target: targetID}
-	if _, err := p.archive(db, codex, req, 11); err == nil || p.poll(agy, "p") != nil {
-		t.Fatal("unauthorized archive must fail without dispatching")
-	}
-	if _, err := db.Exec("INSERT INTO creations(sender,child) VALUES(?,?)", ownerID, targetID); err != nil {
-		t.Fatal(err)
-	}
 	run := func(action string, reply protocol.View) error {
 		t.Helper()
 		q := req

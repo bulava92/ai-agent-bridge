@@ -139,9 +139,8 @@ func (p *pending) archive(db *sql.DB, who actor, q protocol.Request, now int64) 
 	var remote actor
 	var project string
 	err := db.QueryRow(`SELECT dst.agent,dst.node,dst.project FROM chats src JOIN directory dst ON dst.id=?
- WHERE src.id=? AND src.agent=? AND src.node=? AND dst.agent=? AND ((dst.agent=src.agent AND dst.node=src.node)
- OR EXISTS(SELECT 1 FROM creations WHERE child=dst.id AND sender=src.id))`,
-		q.Target, q.Chat, who.agent, who.node, protocol.Antigravity).Scan(&remote.agent, &remote.node, &project)
+ WHERE src.id=? AND src.agent=? AND src.node=? AND dst.agent IN (?,?)`,
+		q.Target, q.Chat, who.agent, who.node, protocol.Antigravity, protocol.Codex).Scan(&remote.agent, &remote.node, &project)
 	if err == nil {
 		v, err := p.ask(remote, protocol.Request{Action: q.Action, Chat: q.Chat, Target: q.Target, Project: project})
 		if err != nil {

@@ -107,8 +107,11 @@ func TestMultiNodeIsolationAndCrossNodeCreate(t *testing.T) {
 	if _, err = handle(db, edge, protocol.Request{Action: "register", Chat: hubChat, Project: "p1"}, now); err == nil {
 		t.Fatal("edge hijacked hub chat")
 	}
-	if _, err = handle(db, edge, protocol.Request{Action: "archive", Chat: edgeChat, Target: hubChat}, now); err == nil {
-		t.Fatal("edge archived hub chat")
+	if _, err = handle(db, edge, protocol.Request{Action: "archive", Chat: edgeChat, Target: hubChat}, now); err != nil {
+		t.Fatalf("cross-node archive failed: %v", err)
+	}
+	if _, err = handle(db, edge, protocol.Request{Action: "restore", Chat: edgeChat, Target: hubChat}, now); err != nil {
+		t.Fatalf("cross-node restore failed: %v", err)
 	}
 
 	// Message delivery, titles, ack and labels stay isolated across nodes sharing agent+project.

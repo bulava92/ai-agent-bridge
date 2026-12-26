@@ -514,6 +514,25 @@ def execute_task(task: dict[str, Any], codex_bin: str, codex_home: Path) -> dict
                     title = ""
                 return {"id": tid, "title": title, "state": "active"}
 
+            if action in ("archive", "restore"):
+                want_archived = action == "archive"
+                method = "thread/archive" if want_archived else "thread/unarchive"
+                try:
+                    ws.rpc(method, {"threadId": target})
+                except Exception:
+                    chk = ws.rpc(
+                        "thread/list",
+                        {
+                            "includedThreadIds": [target],
+                            "archived": want_archived,
+                            "modelProviders": [],
+                            "limit": 1,
+                        },
+                    )
+                    if not (chk.get("data") or []):
+                        return {"error": f"{method} failed"}
+                return {"id": target}
+
             if action == "watch":
                 meta = ws.rpc("thread/read", {"threadId": target, "includeTurns": False})
                 mth = meta.get("thread") if isinstance(meta.get("thread"), dict) else {}

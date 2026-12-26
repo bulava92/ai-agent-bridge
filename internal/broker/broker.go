@@ -246,14 +246,13 @@ func route(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Res
 		return lockAction(tx, who, q, now)
 	case "archive", "restore":
 		res, e := tx.Exec(`INSERT INTO visibility(id,archived)
- SELECT id,? FROM directory WHERE id=? AND ((agent=? AND node=?) OR EXISTS(
- SELECT 1 FROM creations WHERE child=directory.id AND sender=?))
- ON CONFLICT(id) DO UPDATE SET archived=excluded.archived`, q.Action == "archive", q.Target, who.agent, who.node, q.Chat)
+ SELECT id,? FROM directory WHERE id=?
+ ON CONFLICT(id) DO UPDATE SET archived=excluded.archived`, q.Action == "archive", q.Target)
 		if e != nil {
 			return r, e
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
-			return r, errors.New("select an existing chat on your platform or one you created")
+			return r, errors.New("unknown chat")
 		}
 		return r, nil
 	case "origin":
