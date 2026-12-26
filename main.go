@@ -18,7 +18,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | lock [--ttl MIN] [--note TEXT] PATH... | unlock [PATH...] | locks [PATH...] | share/revoke/chat-status/result UUID | read UUID [offset | --last [N]] | search UUID phrase [offset | --last [N]] | create [--model MODEL] [--effort LEVEL] reference-UUID title prompt")
+		return errors.New("mandarin room create/list/send/history/leave/close | health | register [name] | list [--archived] | archive/restore UUID | send UUID text | reply ID text | inbox | status ID | lock [--ttl MIN] [--note TEXT] PATH... | unlock [PATH...] | locks [PATH...] | share/revoke/chat-status/result UUID | read UUID [offset | --last [N]] | search UUID phrase [offset | --last [N]] | create [--model MODEL] [--effort LEVEL] reference-UUID title prompt | db prune | db reset --yes")
 	}
 	if err := protocol.LoadConfig(); err != nil {
 		return err
@@ -119,6 +119,35 @@ func run(args []string) error {
 			return errors.New("serve cannot run from a remote node")
 		}
 		return broker.Serve()
+	case "db":
+		if peer.Remote {
+			return errors.New("db commands cannot run from a remote node")
+		}
+		if len(args) < 2 {
+			return errors.New("usage: mandarin db prune | mandarin db reset --yes")
+		}
+		switch args[1] {
+		case "prune":
+			if len(args) != 2 {
+				return errors.New("usage: mandarin db prune")
+			}
+			if err := broker.PruneDB(); err != nil {
+				return err
+			}
+			fmt.Println("ok")
+			return nil
+		case "reset":
+			if len(args) != 3 || args[2] != "--yes" {
+				return errors.New("refusing to reset database without --yes (usage: mandarin db reset --yes)")
+			}
+			if err := broker.ResetDB(); err != nil {
+				return err
+			}
+			fmt.Println("ok")
+			return nil
+		default:
+			return errors.New("usage: mandarin db prune | mandarin db reset --yes")
+		}
 	case "remote-stream":
 		if len(args) != 1 {
 			return errors.New("usage: mandarin remote-stream")

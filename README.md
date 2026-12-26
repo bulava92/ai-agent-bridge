@@ -26,6 +26,7 @@ go test ./...
 - **Unit-файлы в репо:** `systemd/mandarin.service`, `systemd/mandarin-codex.service`, `systemd/mandarin-deepseek.service`.
 - **Основные env (без значений):** `MANDARIN_CONFIG`, `MANDARIN_SOCKET`, `MANDARIN_DB`, `MANDARIN_BIN`, `MANDARIN_GROUP`, `MANDARIN_WORKSPACE`, `MANDARIN_PROD_ROOT`, `MANDARIN_AGY_BIN`, `MANDARIN_AGY_DEFAULT_MODEL`, `MANDARIN_AGY_STATE_DIR`, `MANDARIN_CODEX_BIN`, `MANDARIN_DEEPSEEK_BIN`, `MANDARIN_DEEPSEEK_SESSION_ID`, `MANDARIN_ANTIGRAVITY_LABEL`, `MANDARIN_ANTIGRAVITY_USER`, `MANDARIN_CODEX_LABEL`, `MANDARIN_CODEX_USER`, `MANDARIN_DEEPSEEK_LABEL`, `MANDARIN_DEEPSEEK_USER`, `MANDARIN_CHECK_CODEX`, `MANDARIN_NODE`, `MANDARIN_NODE_LABEL`, `MANDARIN_REMOTE_NODES`.
 - **Транспорт:** локальный Unix-сокет (без сетевых портов по умолчанию).
+- **Обслуживание БД (только локально на хосте брокера):** `mandarin db prune` (удаление просроченных записей и `VACUUM`), `mandarin db reset --yes` (полная очистка всех таблиц БД).
 
 ## Документация и контракты
 - Подробная инструкция (прежний README): [docs/readme-details.md](docs/readme-details.md).
