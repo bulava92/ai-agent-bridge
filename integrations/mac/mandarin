@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Remote Mandarin CLI speaking NDJSON over SSH forced-command remote-stream."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+UUID_RE = re.compile(r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+VALID_AGENTS = ("codex", "antigravity", "deepseek")
+
+
+def fail(msg: str) -> int:
+    print(msg, file=sys.stderr)
+    return 1
+
+
+def detect_identity() -> tuple[str, str, str]:
+    agent = (os.environ.get("MANDARIN_AGENT") or "").strip()
+    if agent and agent not in VALID_AGENTS:
+        raise ValueError("invalid MANDARIN_AGENT")
+    if not agent:
+        found = []
+        if os.environ.get("CODEX_THREAD_ID"):
+            found.append("codex")
+        if os.environ.get("MANDARIN_DEEPSEEK_SESSION_ID"):
+            found.append("deepseek")
+        if os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+            found.append("antigravity")
+        if len(found) > 1:
+            raise ValueError("ambiguous client session; set MANDARIN_AGENT")
+        if len(found) == 1:
+            agent = found[0]
+    chat = ""
+    project = "-"
+    if agent == "codex":
+        chat = os.environ.get("CODEX_THREAD_ID") or ""
+    elif agent == "deepseek":
+        chat = os.environ.get("MANDARIN_DEEPSEEK_SESSION_ID") or ""
+    elif agent == "antigravity":
+        chat = os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or ""
+        project = (os.environ.get("ANTIGRAVITY_PROJECT_ID") or "").strip() or "-"
+    return agent, chat, project
+
+
+def parse_room(q: dict[str, Any], args: list[str]) -> None:
+    if not args:
+        raise ValueError("missing room subcommand")
+    sub = args[0]
+    q["Action"] = "room-" + sub
+    if sub == "create":
+        if len(args) < 3 or len(args) > 7:
+            raise ValueError("usage: mandarin room create NAME UUID...")
+        q["Title"] = args[1]
+        q["Members"] = args[2:]
+    elif sub == "list":
+        if len(args) != 1:
+            raise ValueError("usage: mandarin room list")
+    elif sub in ("leave", "close"):
+        if len(args) != 2:
+            raise ValueError(f"usage: mandarin room {sub} ROOM_ID")
+        q["Target"] = args[1]
+    elif sub == "history":
+        if len(args) < 2:
+            raise ValueError("usage: mandarin room history ROOM_ID [--after SEQ]")
+        q["Target"] = args[1]
+        rest = args[2:]
+        if rest:
+            if len(rest) == 2 and rest[0] == "--after":
+                q["Offset"] = int(rest[1])
+            else:
+                raise ValueError("usage: mandarin room history ROOM_ID [--after SEQ]")
+    elif sub == "send":
+        if len(args) < 3:
+            raise ValueError("usage: mandarin room send ROOM_ID (--to UUID | --all) [--reply-to POST_ID] [--key KEY] TEXT")
+        q["Target"] = args[1]
+        i = 2
+        while i < len(args) and args[i].startswith("--"):
+            flag = args[i]
+            if flag == "--all":
+                q["All"] = True
+                i += 1
+            elif flag in ("--to", "--reply-to", "--key") and i + 1 < len(args):
+                field = {"--to": "To", "--reply-to": "Parent", "--key": "Key"}[flag]
+                q[field] = args[i + 1]
+                i += 2
+            else:
+                raise ValueError(f"invalid flag {flag}")
+        if i != len(args) - 1 or bool(q.get("All")) == bool(q.get("To")):
+            raise ValueError("specify --to UUID or --all and a single TEXT argument")
+        q["Text"] = args[i]
+    else:
+        raise ValueError(f"unknown room subcommand {sub}")
+
+
+def exchange(reqs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    host = os.environ.get("MANDARIN_SSH_HOST") or "mandarin-hub"
+    payload = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in reqs)
+    proc = subprocess.run(
+        ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host],
+        input=payload,
+        capture_output=True,
+        text=True,
+        timeout=90.0,
+        check=False,
+    )
+    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    if len(lines) != len(reqs):
+        err = (proc.stderr or proc.stdout or f"ssh exited {proc.returncode}").strip()
+        raise RuntimeError(err)
+    return [json.loads(ln) for ln in lines]
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        return fail("mandarin health | register [name] | list [--archived] | send UUID text | reply ID text | inbox | status ID | room ... | lock/unlock/locks ...")
+    try:
+        agent, chat, project = detect_identity()
+        action = argv[0]
+        q: dict[str, Any] = {"Action": action, "Agent": agent, "Chat": chat, "Project": project}
+        register = False
+
+        if action == "create":
+            rest = argv[1:]
+            while rest and rest[0].startswith("-"):
+                flag = rest[0]
+                if "=" in flag:
+                    opt, value = flag.split("=", 1)
+                    rest = rest[1:]
+                else:
+                    opt = flag
+                    if len(rest) < 2:
+                        return fail(f"missing value for {opt}")
+                    value, rest = rest[1], rest[2:]
+                if opt == "--model" and "Model" not in q:
+                    q["Model"] = value
+                elif opt == "--effort" and "Effort" not in q:
+                    q["Effort"] = value
+                else:
+                    return fail(f"unknown or duplicate create option: {opt}")
+            if len(rest) != 3 or not UUID_RE.match(rest[0]):
+                return fail("usage: mandarin create [--model MODEL] [--effort LEVEL] reference-UUID title prompt")
+            q["Target"], q["Title"], q["Text"] = rest[0], rest[1], rest[2]
+            register = True
+        elif action == "room":
+            parse_room(q, argv[1:])
+            register = True
+        elif action in ("archive", "restore", "share", "revoke", "chat-status", "read", "search", "result"):
+            register = True
+            need = 3 if action == "search" else 2
+            args = list(argv)
+            if len(args) == need + 1 and action in ("read", "search"):
+                q["Offset"] = int(args[need])
+                args = args[:need]
+            if len(args) != need or not UUID_RE.match(args[1]):
+                return fail("expected chat UUID and command arguments")
+            q["Target"] = args[1]
+            if need == 3:
+                q["Text"] = args[2]
+        elif action == "list":
+            if len(argv) > 1:
+                if len(argv) == 2 and argv[1] == "--archived":
+                    q["Archived"] = True
+                else:
+                    return fail("usage: mandarin list [--archived]")
+        elif action in ("lock", "unlock", "locks"):
+            register = action != "locks"
+            rest = argv[1:]
+            while action == "lock" and rest and rest[0].startswith("--"):
+                if len(rest) < 2:
+                    return fail(f"missing value for {rest[0]}")
+                if rest[0] == "--ttl":
+                    q["TTL"] = int(rest[1])
+                elif rest[0] == "--note":
+                    q["Text"] = rest[1]
+                else:
+                    return fail(f"unknown flag {rest[0]}")
+                rest = rest[2:]
+            if action == "lock" and not rest:
+                return fail("usage: mandarin lock [--ttl MIN] [--note TEXT] PATH...")
+            q["Paths"] = [str(Path(p).resolve()) if not os.path.isabs(p) else p for p in rest]
+        elif action in ("health", "inbox", "origin"):
+            register = action in ("inbox", "origin")
+        elif action == "register":
+            q["Text"] = " ".join(argv[1:])
+        elif action in ("send", "reply", "status", "ack", "fail"):
+            if len(argv) < 2:
+                return fail("missing recipient or ID")
+            q["Target"] = argv[1]
+            q["Text"] = " ".join(argv[2:])
+            register = action in ("send", "reply")
+        else:
+            return fail(f"unknown command: {action}")
+
+        reqs: list[dict[str, Any]] = []
+        if register:
+            reqs.append({"Action": "register", "Agent": agent, "Chat": chat, "Project": project})
+        reqs.append(q)
+        resps = exchange(reqs)
+        for r in resps:
+            if r.get("Error"):
+                return fail(str(r["Error"]))
+        r = resps[-1]
+        if r.get("RetryAfter"):
+            return fail(json.dumps({"error": "room limit reached", "retry_after": r["RetryAfter"]}))
+        if r.get("Hint"):
+            print(f"hint: {r['Hint']}", file=sys.stderr)
+        if r.get("View") is not None:
+            print(json.dumps(r["View"], ensure_ascii=False))
+            return 0
+        act = q["Action"]
+        if act in ("room-create", "room-close", "room-leave"):
+            print(json.dumps(r.get("Room"), ensure_ascii=False))
+        elif act == "room-send":
+            print(json.dumps(r.get("Post"), ensure_ascii=False))
+        elif act == "room-history":
+            print(json.dumps(r.get("History"), ensure_ascii=False))
+        elif act == "room-list":
+            print(json.dumps(r.get("Rooms") or [], ensure_ascii=False))
+        elif act in ("locks", "unlock"):
+            print(json.dumps(r.get("Locks") or [], ensure_ascii=False))
+        elif act == "lock":
+            if r.get("Conflicts"):
+                print(json.dumps({"locked": False, "conflicts": r["Conflicts"]}, ensure_ascii=False))
+                return fail("file lock conflict")
+            print(json.dumps({"locked": True, "locks": r.get("Locks") or []}, ensure_ascii=False))
+        elif act == "list":
+            print(json.dumps(r.get("Chats") or [], ensure_ascii=False))
+        elif act == "inbox":
+            print(json.dumps(r.get("Inbox") or [], ensure_ascii=False))
+        elif act in ("status", "send", "reply", "origin"):
+            msg = dict(r.get("Message") or {})
+            msg.pop("text", None)
+            print(json.dumps(msg, ensure_ascii=False))
+        elif act == "register":
+            print(chat)
+        else:
+            print("ok")
+        return 0
+    except Exception as exc:
+        return fail(str(exc))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

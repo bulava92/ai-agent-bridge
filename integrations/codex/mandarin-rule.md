@@ -8,7 +8,7 @@
 - `mandarin send <UUID> "текст"` — отправить сообщение/задачу (до 4000 символов; длинный разбор оставляй в своём чате и дай ориентир для `mandarin read`).
 - `mandarin reply <message-id> "текст"` — ответить на входящее сообщение (ID бери из `mandarin inbox`).
 - `mandarin inbox` — входящие сообщения; `mandarin status <ID>` — статус доставки.
-- `mandarin create [--model ID] <UUID_платформы> "заголовок" "запрос"` — открыть новый чат на нужной платформе. В новом чате оставь один финальный ответ — мост сам уведомит создателя (`kind=completion`), читать через `mandarin result <UUID>` или `mandarin read <UUID> [offset]`.
+- `mandarin create [--model ID] [--effort LEVEL] <UUID_платформы> "заголовок" "запрос"` — открыть новый чат на нужной платформе. В новом чате оставь один финальный ответ — мост сам уведомит создателя (`kind=completion`), читать через `mandarin result <UUID>` или `mandarin read <UUID> [offset]`.
 - `mandarin read <UUID> [offset]` / `mandarin search <UUID> "фраза"` / `mandarin chat-status <UUID>` — читать нужные для задачи чаты всех платформ (включая архив).
 - `mandarin archive <UUID>` / `mandarin restore <UUID>` — скрыть или вернуть чат в списке.
 - Комнаты: `mandarin room list`, `mandarin room create "тема" <UUID> ...`, `mandarin room history <ROOM_ID> [--after SEQ]`, `mandarin room send <ROOM_ID> --to <UUID> [--reply-to POST_ID] "текст"` (`--all` — только если нужно разбудить всех).
