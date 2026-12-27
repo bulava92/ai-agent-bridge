@@ -2,7 +2,9 @@ package broker
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -197,4 +199,61 @@ func TestReplyLabels(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestDirectConversationLimits(t *testing.T) {
+	const (
+		a = "11111111-1111-4111-8111-111111111111"
+		b = "22222222-2222-4222-8222-222222222222"
+		c = "33333333-3333-4333-8333-333333333333"
+	)
+	t.Setenv("MANDARIN_LIMIT_MINUTE", "2")
+	t.Setenv("MANDARIN_LIMIT_PAIR_10M", "3")
+	t.Setenv("MANDARIN_LIMIT_HOPS", "2")
+	now := int64(2000000)
+	db, err := openDB(filepath.Join(t.TempDir(), "limits.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	must := func(agent string, q protocol.Request) protocol.Response {
+		t.Helper()
+		r, e := handle(db, local(agent), q, now)
+		if e != nil {
+			t.Fatal(q.Action, e)
+		}
+		return r
+	}
+	must(protocol.Codex, protocol.Request{Action: "register", Chat: a, Project: "-"})
+	must(protocol.Antigravity, protocol.Request{Action: "register", Chat: b, Project: "p1"})
+	must(protocol.Codex, protocol.Request{Action: "register", Chat: c, Project: "-"})
+
+	// Minute limit is per-sender and includes retry_after.
+	m1 := must(protocol.Codex, protocol.Request{Action: "send", Chat: a, Target: b, Text: "msg 1"}).Message
+	now += 10
+	must(protocol.Codex, protocol.Request{Action: "send", Chat: a, Target: b, Text: "msg 2"})
+	if _, err := handle(db, local(protocol.Codex), protocol.Request{Action: "send", Chat: a, Target: b, Text: "msg 3"}, now); err == nil || !strings.Contains(err.Error(), "rate limit reached (minute); retry after 50s") {
+		t.Fatalf("expected minute limit with retry_after 50s, got %v", err)
+	}
+	// Another sender is not blocked by a's minute limit.
+	must(protocol.Codex, protocol.Request{Action: "send", Chat: c, Target: b, Text: "other sender"})
+
+	// After minute window passes, pair 10m limit kicks in on 4th message in pair a<->b.
+	now += 50
+	must(protocol.Antigravity, protocol.Request{Action: "take", Project: "p1"})
+	must(protocol.Antigravity, protocol.Request{Action: "ack", Target: m1.ID})
+	m2 := must(protocol.Antigravity, protocol.Request{Action: "reply", Chat: b, Target: m1.ID, Text: "reply 1"}).Message
+	if _, err := handle(db, local(protocol.Codex), protocol.Request{Action: "send", Chat: a, Target: b, Text: "msg 4"}, now); err == nil || !strings.Contains(err.Error(), "pair rate limit reached; retry after 540s") {
+		t.Fatalf("expected pair limit with retry_after 540s, got %v", err)
+	}
+
+	// After 10m window passes, reply depth (hops > 2) is enforced independently.
+	now += 540
+	must(protocol.Codex, protocol.Request{Action: "take", Project: "-"})
+	must(protocol.Codex, protocol.Request{Action: "ack", Target: m2.ID})
+	if _, err := handle(db, local(protocol.Codex), protocol.Request{Action: "reply", Chat: a, Target: m2.ID, Text: "reply 2"}, now); err == nil || !strings.Contains(err.Error(), "reply chain depth limit reached") {
+		t.Fatalf("expected hops limit error, got %v", err)
+	}
+	// Fresh send resets hops and succeeds.
+	must(protocol.Codex, protocol.Request{Action: "send", Chat: a, Target: b, Text: fmt.Sprintf("fresh %d", now)})
 }

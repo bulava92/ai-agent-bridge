@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -320,14 +321,8 @@ func route(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Res
 		if !errors.Is(err, sql.ErrNoRows) {
 			return r, err
 		}
-		var minute, pair int
-		err = tx.QueryRow(`SELECT count(*) FILTER(WHERE created>?),count(*) FILTER(WHERE (sender=? AND dest=?) OR (sender=? AND dest=?))
-   FROM messages WHERE created>? AND id NOT IN (SELECT message_id FROM room_deliveries)`, now-60, m.From, m.To, m.To, m.From, now-600).Scan(&minute, &pair)
-		if err != nil {
+		if err = directLimit(tx, m.From, m.To, hops, now); err != nil {
 			return r, err
-		}
-		if minute >= 10 || pair >= 12 || hops > 12 {
-			return r, errors.New("conversation limit reached")
 		}
 		m.ID = "msg-" + rand.Text()[:16]
 		_, err = tx.Exec(`INSERT INTO messages(id,sender,dest,body,parent,hops,created,ready) VALUES(?,?,?,?,?,?,?,?)`, m.ID, m.From, m.To, m.Text, m.Reply, hops, now, now)
@@ -335,6 +330,36 @@ func route(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Res
 		return r, err
 	}
 	return r, errors.New("unknown command")
+}
+
+func directLimit(tx *sql.Tx, from, to string, hops int, now int64) error {
+	limitHops := protocol.PositiveIntSetting("MANDARIN_LIMIT_HOPS", 40)
+	if hops > limitHops {
+		return errors.New("reply chain depth limit reached; use send to start a new thread")
+	}
+	limitMinute := protocol.PositiveIntSetting("MANDARIN_LIMIT_MINUTE", 20)
+	var nextMinute int64
+	if err := tx.QueryRow(`SELECT coalesce((SELECT created+60 FROM messages
+		WHERE sender=? AND created>? AND id NOT IN (SELECT message_id FROM room_deliveries)
+		ORDER BY created DESC LIMIT 1 OFFSET ?), 0)`,
+		from, now-60, limitMinute-1).Scan(&nextMinute); err != nil {
+		return err
+	}
+	if nextMinute > now {
+		return fmt.Errorf("rate limit reached (minute); retry after %ds", nextMinute-now)
+	}
+	limitPair := protocol.PositiveIntSetting("MANDARIN_LIMIT_PAIR_10M", 30)
+	var nextPair int64
+	if err := tx.QueryRow(`SELECT coalesce((SELECT created+600 FROM messages
+		WHERE ((sender=? AND dest=?) OR (sender=? AND dest=?)) AND created>? AND id NOT IN (SELECT message_id FROM room_deliveries)
+		ORDER BY created DESC LIMIT 1 OFFSET ?), 0)`,
+		from, to, to, from, now-600, limitPair-1).Scan(&nextPair); err != nil {
+		return err
+	}
+	if nextPair > now {
+		return fmt.Errorf("pair rate limit reached; retry after %ds", nextPair-now)
+	}
+	return nil
 }
 
 func isAckOnly(s string) bool {

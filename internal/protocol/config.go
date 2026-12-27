@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -15,6 +16,13 @@ var EffortLevel = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 func Setting(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {
 		return value
+	}
+	return fallback
+}
+
+func PositiveIntSetting(key string, fallback int) int {
+	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key))); err == nil && v >= 1 {
+		return v
 	}
 	return fallback
 }
@@ -41,7 +49,8 @@ func LoadConfig() error {
 			"MANDARIN_CODEX_USER", "MANDARIN_ANTIGRAVITY_USER", "MANDARIN_DEEPSEEK_USER",
 			"MANDARIN_CODEX_LABEL", "MANDARIN_ANTIGRAVITY_LABEL", "MANDARIN_DEEPSEEK_LABEL",
 			"MANDARIN_CODEX_BIN", "MANDARIN_AGY_BIN", "MANDARIN_DEEPSEEK_BIN",
-			"MANDARIN_CODEX_SOCKET", "MANDARIN_AGY_HOME", "MANDARIN_DEEPSEEK_HOME":
+			"MANDARIN_CODEX_SOCKET", "MANDARIN_AGY_HOME", "MANDARIN_DEEPSEEK_HOME",
+			"MANDARIN_LIMIT_MINUTE", "MANDARIN_LIMIT_PAIR_10M", "MANDARIN_LIMIT_HOPS":
 		default:
 			return fmt.Errorf("unknown Mandarin setting at line %d", n)
 		}
@@ -55,6 +64,14 @@ func LoadConfig() error {
 	}
 	if err := scanner.Err(); err != nil {
 		return err
+	}
+	for _, key := range []string{"MANDARIN_LIMIT_MINUTE", "MANDARIN_LIMIT_PAIR_10M", "MANDARIN_LIMIT_HOPS"} {
+		if !seen[key] {
+			continue
+		}
+		if v, err := strconv.Atoi(os.Getenv(key)); err != nil || v < 1 {
+			return fmt.Errorf("expected a positive integer for %s", key)
+		}
 	}
 	for _, key := range []string{"MANDARIN_WORKSPACE", "MANDARIN_PROD_ROOT", "MANDARIN_CODEX_BIN", "MANDARIN_AGY_BIN", "MANDARIN_DEEPSEEK_BIN"} {
 		path := os.Getenv(key)
