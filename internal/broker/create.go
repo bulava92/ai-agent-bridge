@@ -3,6 +3,7 @@ package broker
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,17 +22,10 @@ func (p *pending) create(db *sql.DB, who, remote actor, q protocol.Request) (pro
 		return r, err
 	}
 	// Reserve before dispatch, including on ambiguous delivery.
-	now := time.Now().Unix()
-	res, e := db.Exec(`INSERT INTO creations(sender,created)
-  SELECT ?,? WHERE (SELECT count(*) FROM creations WHERE created>?)<5
-  AND NOT EXISTS (SELECT 1 FROM creations WHERE sender=? AND created>?)`, q.Chat, now, now-600, q.Chat, now-30)
+	key, e := reserveCreation(db, q.Chat, time.Now().Unix())
 	if e != nil {
 		return r, e
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return r, errors.New("creation rate limit exceeded")
-	}
-	key, _ := res.LastInsertId()
 	v, e := p.startChat(db, who, remote, q)
 	if e != nil {
 		return r, e
@@ -48,6 +42,56 @@ func (p *pending) create(db *sql.DB, who, remote actor, q protocol.Request) (pro
 	v.Effort = q.Effort
 	r.View = &v
 	return r, tx.Commit()
+}
+
+func reserveCreation(db *sql.DB, sender string, now int64) (int64, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	limitMin := protocol.PositiveIntSetting("MANDARIN_CREATE_LIMIT_MINUTE", 6)
+	var nextMin int64
+	if err := tx.QueryRow(`SELECT coalesce((SELECT created+60 FROM creations
+		WHERE sender=? AND created>? ORDER BY created DESC LIMIT 1 OFFSET ?), 0)`,
+		sender, now-60, limitMin-1).Scan(&nextMin); err != nil {
+		return 0, err
+	}
+	if nextMin > now {
+		return 0, fmt.Errorf("creation rate limit reached (minute); retry after %ds", nextMin-now)
+	}
+	limit10m := protocol.PositiveIntSetting("MANDARIN_CREATE_LIMIT_10M", 20)
+	var next10m int64
+	if err := tx.QueryRow(`SELECT coalesce((SELECT created+600 FROM creations
+		WHERE sender=? AND created>? ORDER BY created DESC LIMIT 1 OFFSET ?), 0)`,
+		sender, now-600, limit10m-1).Scan(&next10m); err != nil {
+		return 0, err
+	}
+	if next10m > now {
+		return 0, fmt.Errorf("creation rate limit reached (10m); retry after %ds", next10m-now)
+	}
+	limitGlobal := protocol.PositiveIntSetting("MANDARIN_CREATE_LIMIT_GLOBAL_10M", 40)
+	var nextGlobal int64
+	if err := tx.QueryRow(`SELECT coalesce((SELECT created+600 FROM creations
+		WHERE created>? ORDER BY created DESC LIMIT 1 OFFSET ?), 0)`,
+		now-600, limitGlobal-1).Scan(&nextGlobal); err != nil {
+		return 0, err
+	}
+	if nextGlobal > now {
+		return 0, fmt.Errorf("creation rate limit reached (global); retry after %ds", nextGlobal-now)
+	}
+	res, err := tx.Exec("INSERT INTO creations(sender,created) VALUES(?,?)", sender, now)
+	if err != nil {
+		return 0, err
+	}
+	key, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return key, nil
 }
 
 func (p *pending) checkModel(remote actor, q *protocol.Request) error {

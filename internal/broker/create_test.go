@@ -104,3 +104,54 @@ func TestCreateEffortRestriction(t *testing.T) {
 		t.Fatal("expected Codex-only effort error, got:", err)
 	}
 }
+
+func TestCreationRateLimits(t *testing.T) {
+	t.Setenv("MANDARIN_CREATE_LIMIT_MINUTE", "2")
+	t.Setenv("MANDARIN_CREATE_LIMIT_10M", "3")
+	t.Setenv("MANDARIN_CREATE_LIMIT_GLOBAL_10M", "5")
+	db, err := openDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := int64(3000000)
+
+	// Burst of 2 within a minute succeeds for sender A; 3rd hits minute limit with retry_after.
+	if _, err := reserveCreation(db, "sender-a", now); err != nil {
+		t.Fatal(err)
+	}
+	now += 5
+	if _, err := reserveCreation(db, "sender-a", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reserveCreation(db, "sender-a", now); err == nil || !strings.Contains(err.Error(), "creation rate limit reached (minute); retry after 55s") {
+		t.Fatalf("expected minute limit with retry_after 55s, got %v", err)
+	}
+	// Independent coordinator B is not blocked by A's minute limit.
+	if _, err := reserveCreation(db, "sender-b", now); err != nil {
+		t.Fatal(err)
+	}
+
+	// After minute window passes completely, sender A gets its 3rd creation, then hits per-sender 10m limit.
+	now += 60
+	if _, err := reserveCreation(db, "sender-a", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reserveCreation(db, "sender-a", now); err == nil || !strings.Contains(err.Error(), "creation rate limit reached (10m); retry after 535s") {
+		t.Fatalf("expected 10m limit with retry_after 535s, got %v", err)
+	}
+
+	// Sender B takes the 5th global slot; sender C then hits global 10m limit.
+	if _, err := reserveCreation(db, "sender-b", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reserveCreation(db, "sender-c", now); err == nil || !strings.Contains(err.Error(), "creation rate limit reached (global); retry after 535s") {
+		t.Fatalf("expected global limit with retry_after 535s, got %v", err)
+	}
+
+	// After 10m window passes, creation succeeds again.
+	now += 535
+	if _, err := reserveCreation(db, "sender-a", now); err != nil {
+		t.Fatal(err)
+	}
+}

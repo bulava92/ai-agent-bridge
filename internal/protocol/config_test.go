@@ -14,7 +14,11 @@ func TestConfig(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "settings.env")
 	t.Setenv("MANDARIN_CONFIG", path)
-	for _, k := range []string{"MANDARIN_NODE", "MANDARIN_NODE_LABEL", "MANDARIN_REMOTE_NODES", "MANDARIN_LIMIT_MINUTE", "MANDARIN_LIMIT_PAIR_10M", "MANDARIN_LIMIT_HOPS"} {
+	for _, k := range []string{
+		"MANDARIN_NODE", "MANDARIN_NODE_LABEL", "MANDARIN_REMOTE_NODES",
+		"MANDARIN_LIMIT_MINUTE", "MANDARIN_LIMIT_PAIR_10M", "MANDARIN_LIMIT_HOPS",
+		"MANDARIN_CREATE_LIMIT_MINUTE", "MANDARIN_CREATE_LIMIT_10M", "MANDARIN_CREATE_LIMIT_GLOBAL_10M",
+	} {
 		t.Setenv(k, "")
 	}
 	for _, line := range strings.Split(string(b), "\n") {
@@ -36,10 +40,11 @@ func TestConfig(t *testing.T) {
 	if label != "🍊 от Reviewer · Review" {
 		t.Fatal("custom signature")
 	}
-	if err := load(cfg + "MANDARIN_LIMIT_MINUTE=25\nMANDARIN_LIMIT_PAIR_10M=35\nMANDARIN_LIMIT_HOPS=50\n"); err != nil {
+	if err := load(cfg + "MANDARIN_LIMIT_MINUTE=25\nMANDARIN_LIMIT_PAIR_10M=35\nMANDARIN_LIMIT_HOPS=50\nMANDARIN_CREATE_LIMIT_MINUTE=8\nMANDARIN_CREATE_LIMIT_10M=25\nMANDARIN_CREATE_LIMIT_GLOBAL_10M=60\n"); err != nil {
 		t.Fatal(err)
 	}
-	if PositiveIntSetting("MANDARIN_LIMIT_MINUTE", 20) != 25 || PositiveIntSetting("MANDARIN_LIMIT_PAIR_10M", 30) != 35 || PositiveIntSetting("MANDARIN_LIMIT_HOPS", 40) != 50 {
+	if PositiveIntSetting("MANDARIN_LIMIT_MINUTE", 20) != 25 || PositiveIntSetting("MANDARIN_LIMIT_PAIR_10M", 30) != 35 || PositiveIntSetting("MANDARIN_LIMIT_HOPS", 40) != 50 ||
+		PositiveIntSetting("MANDARIN_CREATE_LIMIT_MINUTE", 6) != 8 || PositiveIntSetting("MANDARIN_CREATE_LIMIT_10M", 20) != 25 || PositiveIntSetting("MANDARIN_CREATE_LIMIT_GLOBAL_10M", 40) != 60 {
 		t.Fatal("custom limits")
 	}
 	multi := cfg + "MANDARIN_NODE=hub\nMANDARIN_NODE_LABEL=Hub\nMANDARIN_REMOTE_NODES=laptop:mandarin-laptop:Laptop,box:mandarin-box\n"
@@ -71,9 +76,16 @@ func TestConfig(t *testing.T) {
 		cfg + "MANDARIN_LIMIT_MINUTE=0\n",
 		cfg + "MANDARIN_LIMIT_PAIR_10M=-5\n",
 		cfg + "MANDARIN_LIMIT_HOPS=abc\n",
+		cfg + "MANDARIN_CREATE_LIMIT_MINUTE=0\n",
+		cfg + "MANDARIN_CREATE_LIMIT_10M=-1\n",
+		cfg + "MANDARIN_CREATE_LIMIT_GLOBAL_10M=xyz\n",
 	} {
 		// Reset optional keys between cases so previous valid values do not leak.
-		for _, k := range []string{"MANDARIN_NODE", "MANDARIN_NODE_LABEL", "MANDARIN_REMOTE_NODES", "MANDARIN_LIMIT_MINUTE", "MANDARIN_LIMIT_PAIR_10M", "MANDARIN_LIMIT_HOPS"} {
+		for _, k := range []string{
+			"MANDARIN_NODE", "MANDARIN_NODE_LABEL", "MANDARIN_REMOTE_NODES",
+			"MANDARIN_LIMIT_MINUTE", "MANDARIN_LIMIT_PAIR_10M", "MANDARIN_LIMIT_HOPS",
+			"MANDARIN_CREATE_LIMIT_MINUTE", "MANDARIN_CREATE_LIMIT_10M", "MANDARIN_CREATE_LIMIT_GLOBAL_10M",
+		} {
 			t.Setenv(k, "")
 		}
 		if load(invalid) == nil {
