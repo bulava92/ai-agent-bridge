@@ -15,6 +15,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -36,13 +37,28 @@ APP_CODEX_BIN = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI
 CLI_CODEX_BIN = str(Path.home() / ".local/bin/codex")
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
 EFFORT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+SLOW_RPC_TIMEOUT = 20.0
+LIST_RPC_TIMEOUT = 10.0
+CODEX_SOURCE_KINDS = [
+    "cli",
+    "vscode",
+    "exec",
+    "appServer",
+    "subAgent",
+    "subAgentReview",
+    "subAgentCompact",
+    "subAgentThreadSpawn",
+    "subAgentOther",
+    "unknown",
+]
 
 
 class RPCError(RuntimeError):
-    def __init__(self, message: str, code: int | None = None, not_loaded: bool = False) -> None:
+    def __init__(self, message: str, code: int | None = None, not_loaded: bool = False, detail: str = "") -> None:
         super().__init__(message)
         self.code = code
         self.not_loaded = not_loaded
+        self.detail = detail
 
 
 def get_codex_bin() -> str:
@@ -263,22 +279,33 @@ class AppServerClient:
         self.rpc("initialize", {"clientInfo": {"name": "mandarin", "version": "1"}})
         self._send_json({"method": "initialized"})
 
-    def rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    def rpc(self, method: str, params: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
         req_id = self._next_id
         self._next_id += 1
-        self._send_json({"id": req_id, "method": method, "params": params})
-        while True:
-            msg = self._recv_json()
-            if msg.get("id") != req_id or "method" in msg:
-                continue
-            err = msg.get("error")
-            if err:
-                code = err.get("code") if isinstance(err, dict) else None
-                text = str(err.get("message") or "") if isinstance(err, dict) else str(err)
-                not_loaded = method == "thread/read" and code == -32600 and text.startswith("thread not loaded: ")
-                raise RPCError(f"{method} failed", code=code, not_loaded=not_loaded)
-            res = msg.get("result")
-            return res if isinstance(res, dict) else {}
+        prev_timeout = self.sock.gettimeout()
+        if timeout is not None:
+            self.sock.settimeout(timeout)
+        try:
+            self._send_json({"id": req_id, "method": method, "params": params})
+            while True:
+                msg = self._recv_json()
+                if msg.get("id") != req_id or "method" in msg:
+                    continue
+                err = msg.get("error")
+                if err:
+                    code = err.get("code") if isinstance(err, dict) else None
+                    text = str(err.get("message") or "").strip() if isinstance(err, dict) else str(err).strip()
+                    not_loaded = method == "thread/read" and code == -32600 and text.startswith("thread not loaded: ")
+                    summary = f"{method} failed ({code}: {text})" if text else f"{method} failed"
+                    raise RPCError(summary, code=code, not_loaded=not_loaded, detail=text)
+                res = msg.get("result")
+                return res if isinstance(res, dict) else {}
+        finally:
+            if timeout is not None:
+                try:
+                    self.sock.settimeout(prev_timeout)
+                except OSError:
+                    pass
 
 
 def connect_app_server(codex_bin: str, codex_home: Path, auto_start: bool = True) -> AppServerClient:
@@ -492,7 +519,7 @@ def execute_task(task: dict[str, Any], codex_bin: str, codex_home: Path) -> dict
                 start_params: dict[str, Any] = {"cwd": cwd, "ephemeral": False}
                 if model:
                     start_params["model"] = model
-                started = ws.rpc("thread/start", start_params)
+                started = ws.rpc("thread/start", start_params, timeout=SLOW_RPC_TIMEOUT)
                 tid = str((started.get("thread") or {}).get("id") or "")
                 if not UUID_RE.match(tid):
                     return {"error": "thread/start failed"}
@@ -505,7 +532,7 @@ def execute_task(task: dict[str, Any], codex_bin: str, codex_home: Path) -> dict
                 if effort:
                     turn_params["effort"] = effort
                 try:
-                    ws.rpc("turn/start", turn_params)
+                    ws.rpc("turn/start", turn_params, timeout=SLOW_RPC_TIMEOUT)
                 except Exception:
                     return {"id": tid, "state": "turn_failed"}
                 try:
@@ -518,19 +545,38 @@ def execute_task(task: dict[str, Any], codex_bin: str, codex_home: Path) -> dict
                 want_archived = action == "archive"
                 method = "thread/archive" if want_archived else "thread/unarchive"
                 try:
-                    ws.rpc(method, {"threadId": target})
-                except Exception:
-                    chk = ws.rpc(
-                        "thread/list",
-                        {
-                            "includedThreadIds": [target],
-                            "archived": want_archived,
-                            "modelProviders": [],
-                            "limit": 1,
-                        },
-                    )
-                    if not (chk.get("data") or []):
-                        return {"error": f"{method} failed"}
+                    ws.rpc(method, {"threadId": target}, timeout=SLOW_RPC_TIMEOUT)
+                except Exception as exc:
+                    is_rpc = isinstance(exc, RPCError)
+                    list_params = {
+                        "includedThreadIds": [target],
+                        "archived": want_archived,
+                        "modelProviders": [],
+                        "sourceKinds": CODEX_SOURCE_KINDS,
+                        "limit": 1,
+                    }
+                    chk_ws = ws if is_rpc else connect_app_server(codex_bin, codex_home)
+                    try:
+                        chk = chk_ws.rpc("thread/list", list_params, timeout=LIST_RPC_TIMEOUT)
+                        if not (chk.get("data") or []):
+                            if not want_archived or "no rollout found" not in str(exc):
+                                return {"error": f"{method} failed"}
+                            live = chk_ws.rpc(
+                                "thread/list",
+                                {
+                                    "includedThreadIds": [target],
+                                    "archived": False,
+                                    "modelProviders": [],
+                                    "sourceKinds": CODEX_SOURCE_KINDS,
+                                    "limit": 1,
+                                },
+                                timeout=LIST_RPC_TIMEOUT,
+                            )
+                            if live.get("data"):
+                                return {"error": f"{method} failed"}
+                    finally:
+                        if chk_ws is not ws:
+                            chk_ws.close()
                 return {"id": target}
 
             if action == "watch":
@@ -540,7 +586,8 @@ def execute_task(task: dict[str, Any], codex_bin: str, codex_home: Path) -> dict
                 if mstat.get("type") == "active":
                     return {}
 
-            read = ws.rpc("thread/read", {"threadId": target, "includeTurns": action != "chat-status"})
+            read_timeout = SLOW_RPC_TIMEOUT if action != "chat-status" else 8.0
+            read = ws.rpc("thread/read", {"threadId": target, "includeTurns": action != "chat-status"}, timeout=read_timeout)
             th = read.get("thread") if isinstance(read.get("thread"), dict) else {}
             return build_thread_view(task, th)
     except Exception:
@@ -653,19 +700,123 @@ def main() -> int:
     except Exception as exc:
         log_event(log_path, "app_server_warmup_failed", detail=sanitize_error(str(exc)))
     stream = RemoteStream(get_ssh_host())
+    reply_stream = RemoteStream(get_ssh_host())
+    reply_lock = threading.Lock()
+    task_sem = threading.Semaphore(8)
+    deliver_sem = threading.Semaphore(4)
+    watch_sem = threading.Semaphore(2)
+    refresh_lock = threading.Lock()
+    chat_locks_mu = threading.Lock()
+    chat_locks: dict[str, tuple[threading.Lock, int]] = {}
+    inflight: set[threading.Thread] = set()
+    inflight_mu = threading.Lock()
+
+    def reply_call(req: dict[str, Any]) -> None:
+        with reply_lock:
+            try:
+                reply_stream.call(req)
+            except Exception as exc:
+                log_event(log_path, "reply_error", action=req.get("Action"), detail=sanitize_error(str(exc)))
+
+    def spawn(fn: Any) -> None:
+        def _wrapped() -> None:
+            try:
+                fn()
+            finally:
+                with inflight_mu:
+                    inflight.discard(t)
+
+        t = threading.Thread(target=_wrapped, daemon=True)
+        with inflight_mu:
+            inflight.add(t)
+        t.start()
+
+    def run_task(task: dict[str, Any]) -> None:
+        with task_sem:
+            view = execute_task(task, codex_bin, codex_home)
+            reply_call({
+                "Action": "complete",
+                "Agent": "codex",
+                "Project": "-",
+                "Key": task.get("Key", ""),
+                "View": view,
+            })
+            log_event(log_path, "task_completed", action=task.get("Action"), ok=not view.get("error"))
+
+    def run_deliver(msg: dict[str, Any]) -> None:
+        to_id = str(msg.get("to") or "")
+        with chat_locks_mu:
+            lk, refs = chat_locks.get(to_id, (threading.Lock(), 0))
+            chat_locks[to_id] = (lk, refs + 1)
+        try:
+            with lk:
+                with deliver_sem:
+                    ok, detail = deliver_message(codex_bin, codex_home, msg)
+                    reply_call({
+                        "Action": "ack" if ok else "fail",
+                        "Agent": "codex",
+                        "Project": "-",
+                        "Target": msg["id"],
+                    })
+                    log_event(log_path, "delivered" if ok else "delivery_failed", id=msg["id"], to=to_id, detail=detail)
+        finally:
+            with chat_locks_mu:
+                cur_lk, cur_refs = chat_locks[to_id]
+                if cur_refs <= 1:
+                    chat_locks.pop(to_id, None)
+                else:
+                    chat_locks[to_id] = (cur_lk, cur_refs - 1)
+
+    def run_watch(cid: str) -> None:
+        try:
+            view = execute_task({"Action": "watch", "Target": cid}, codex_bin, codex_home)
+            st = completion_state(view)
+            if st:
+                try:
+                    with connect_app_server(codex_bin, codex_home, auto_start=False) as ws:
+                        ws.rpc("thread/unsubscribe", {"threadId": cid})
+                except Exception:
+                    pass
+                reply_call({
+                    "Action": "finished",
+                    "Agent": "codex",
+                    "Project": "-",
+                    "Target": cid,
+                    "Text": st,
+                })
+                log_event(log_path, "watch_notified", child=cid, state=st)
+        finally:
+            watch_sem.release()
+
+    def run_refresh(ids: list[str]) -> None:
+        try:
+            titles = query_threads(codex_home, ids)
+            if titles:
+                reply_call({
+                    "Action": "titles",
+                    "Agent": "codex",
+                    "Project": "-",
+                    "Titles": titles,
+                })
+                log_event(log_path, "titles_refreshed", count=len(titles))
+        finally:
+            refresh_lock.release()
+
     try:
+        had_work = False
         while not stop:
             try:
                 resp = stream.call({
                     "Action": "take",
                     "Agent": "codex",
                     "Project": "-",
-                    "WaitSec": 0 if args.once else WAIT_SEC,
+                    "WaitSec": 0 if (args.once or had_work) else WAIT_SEC,
                 })
             except Exception as exc:
                 log_event(log_path, "stream_error", detail=sanitize_error(str(exc)))
                 if args.once:
                     return 1
+                had_work = False
                 time.sleep(ERROR_BACKOFF_SEC)
                 continue
 
@@ -673,63 +824,40 @@ def main() -> int:
                 log_event(log_path, "broker_error", detail=sanitize_error(str(resp["Error"])))
                 if args.once:
                     return 1
+                had_work = False
                 time.sleep(ERROR_BACKOFF_SEC)
                 continue
 
+            had_work = False
             if resp.get("Task"):
+                had_work = True
                 task = resp["Task"]
-                view = execute_task(task, codex_bin, codex_home)
-                stream.call({
-                    "Action": "complete",
-                    "Agent": "codex",
-                    "Project": "-",
-                    "Key": task.get("Key", ""),
-                    "View": view,
-                })
-                log_event(log_path, "task_completed", action=task.get("Action"), ok=not view.get("error"))
+                spawn(lambda t=task: run_task(t))
             elif resp.get("Message") and resp["Message"].get("id"):
+                had_work = True
                 msg = resp["Message"]
-                ok, detail = deliver_message(codex_bin, codex_home, msg)
-                stream.call({
-                    "Action": "ack" if ok else "fail",
-                    "Agent": "codex",
-                    "Project": "-",
-                    "Target": msg["id"],
-                })
-                log_event(log_path, "delivered" if ok else "delivery_failed", id=msg["id"], to=msg.get("to"), detail=detail)
-            elif resp.get("Watch"):
-                cid = resp["Watch"]
-                view = execute_task({"Action": "watch", "Target": cid}, codex_bin, codex_home)
-                st = completion_state(view)
-                if st:
-                    try:
-                        with connect_app_server(codex_bin, codex_home, auto_start=False) as ws:
-                            ws.rpc("thread/unsubscribe", {"threadId": cid})
-                    except Exception:
-                        pass
-                    stream.call({
-                        "Action": "finished",
-                        "Agent": "codex",
-                        "Project": "-",
-                        "Target": cid,
-                        "Text": st,
-                    })
-                    log_event(log_path, "watch_notified", child=cid, state=st)
-            elif resp.get("Refresh"):
-                titles = query_threads(codex_home, resp["Refresh"])
-                if titles:
-                    stream.call({
-                        "Action": "titles",
-                        "Agent": "codex",
-                        "Project": "-",
-                        "Titles": titles,
-                    })
-                    log_event(log_path, "titles_refreshed", count=len(titles))
+                spawn(lambda m=msg: run_deliver(m))
+            else:
+                if resp.get("Watch"):
+                    had_work = True
+                    cid = resp["Watch"]
+                    if watch_sem.acquire(blocking=False):
+                        spawn(lambda c=cid: run_watch(c))
+                if resp.get("Refresh"):
+                    had_work = True
+                    ids = resp["Refresh"]
+                    if refresh_lock.acquire(blocking=False):
+                        spawn(lambda i=ids: run_refresh(i))
 
             if args.once:
                 break
     finally:
+        with inflight_mu:
+            threads = list(inflight)
+        for t in threads:
+            t.join(timeout=5.0)
         stream.close()
+        reply_stream.close()
         log_event(log_path, "worker_stopped", pid=os.getpid())
         try:
             lock_fh.close()
