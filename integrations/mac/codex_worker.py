@@ -359,12 +359,12 @@ def query_threads(codex_home: Path, ids: list[str]) -> dict[str, Any]:
             if row is None:
                 out[cid] = None
                 continue
-            title, updated_at, source, _archived = row
+            title, updated_at, source, archived = row
             src = str(source or "").lower()
             if "subagent" in src or "sub_agent" in src:
                 out[cid] = {"Subagent": True}
                 continue
-            info: dict[str, Any] = {"Title": str(title or "")}
+            info: dict[str, Any] = {"Title": str(title or ""), "Archived": bool(archived)}
             if isinstance(updated_at, int) and updated_at > 0:
                 info["UpdatedAt"] = updated_at
             out[cid] = info

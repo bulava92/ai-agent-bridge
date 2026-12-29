@@ -62,8 +62,17 @@ func TestAntigravityPresence(t *testing.T) {
 		t.Fatal(err)
 	}
 	titles := agyTitles(home, ids)
-	if len(titles) != 2 || titles[ownerID] == nil || titles[targetID] != nil {
+	if len(titles) != 2 || titles[ownerID] == nil || titles[targetID] != nil || titles[ownerID].Archived == nil || *titles[ownerID].Archived {
 		t.Fatal("untitled vs missing")
+	}
+	if err := os.MkdirAll(filepath.Join(home, "annotations"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "annotations", ownerID+".pbtxt"), []byte("title: \"Test\"\narchived: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if info := agyTitles(home, []string{ownerID})[ownerID]; info == nil || info.Title != "Test" || info.Archived == nil || !*info.Archived {
+		t.Fatalf("expected archived=true from pbtxt, got %+v", info)
 	}
 	if err := os.MkdirAll(filepath.Join(home, "brain", targetID), 0700); err != nil {
 		t.Fatal(err)

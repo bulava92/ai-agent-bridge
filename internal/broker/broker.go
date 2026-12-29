@@ -143,6 +143,13 @@ func route(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Res
 			if info == nil {
 				continue
 			}
+			if info.Archived != nil {
+				_, err = tx.Exec(`UPDATE visibility SET archived=? WHERE id=? AND archived<>?
+ AND id IN (SELECT id FROM chats WHERE agent=? AND node=? AND project=?)`, *info.Archived, id, *info.Archived, who.agent, who.node, q.Project)
+				if err != nil {
+					return r, err
+				}
+			}
 			if info.UpdatedAt > 0 {
 				_, err = tx.Exec(`UPDATE chats SET seen=? WHERE id=? AND agent=? AND node=? AND project=? AND seen<>?`, info.UpdatedAt, id, who.agent, who.node, q.Project, info.UpdatedAt)
 				if err != nil {

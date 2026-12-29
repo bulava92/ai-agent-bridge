@@ -79,7 +79,7 @@ func permission(db *sql.DB, who actor, q protocol.Request) (actor, string, error
 	var project string
 	err := db.QueryRow(`SELECT dst.agent,dst.node,dst.project FROM chats src JOIN directory dst
  ON dst.id=? WHERE src.id=? AND src.agent=? AND src.node=?
- AND (?<>'create' OR ((dst.agent<>src.agent OR dst.node<>src.node) AND dst.archived=0))`,
+ AND (?<>'create' OR (dst.agent<>src.agent OR dst.node<>src.node))`,
 		q.Target, q.Chat, who.agent, who.node, q.Action).Scan(&remote.agent, &remote.node, &project)
 	if err != nil {
 		return actor{}, "", errors.New("unknown chat or invalid creation target")

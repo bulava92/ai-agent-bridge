@@ -65,8 +65,8 @@ func TestArchiveDirectory(t *testing.T) {
 	if run(protocol.Antigravity, take).Message.ID != "" {
 		t.Fatal("leased during archive")
 	}
-	if _, _, err := permission(db, local(protocol.Codex), protocol.Request{Action: "create", Chat: ownerID, Target: targetID}); err == nil {
-		t.Fatal("archived reference")
+	if _, _, err := permission(db, local(protocol.Codex), protocol.Request{Action: "create", Chat: ownerID, Target: targetID}); err != nil {
+		t.Fatal("archived reference should be allowed for create", err)
 	}
 	if _, _, err := permission(db, local(protocol.Codex), protocol.Request{Action: "read", Chat: ownerID, Target: targetID}); err != nil {
 		t.Fatal("archive blocks reading", err)
@@ -149,5 +149,40 @@ func TestArchiveSyncAntigravity(t *testing.T) {
 	}
 	if err := run("restore", protocol.View{ID: targetID}); err != nil || archived() {
 		t.Fatalf("restore failed: %v", err)
+	}
+}
+
+func TestTitlesSyncArchived(t *testing.T) {
+	db, err := openDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := handle(db, local(protocol.Codex), protocol.Request{Action: "register", Chat: targetID, Project: "-"}, 10); err != nil {
+		t.Fatal(err)
+	}
+	archived := func() bool {
+		var a bool
+		if err := db.QueryRow("SELECT archived FROM directory WHERE id=?", targetID).Scan(&a); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	tTrue, tFalse := true, false
+	if _, err := handle(db, local(protocol.Codex), protocol.Request{Action: "titles", Project: "-", Titles: map[string]*protocol.ChatInfo{
+		targetID: {Title: "T", Archived: &tTrue},
+	}}, 11); err != nil || !archived() {
+		t.Fatalf("expected titles to sync archived=true, err=%v archived=%t", err, archived())
+	}
+	// Nil Archived must preserve existing state.
+	if _, err := handle(db, local(protocol.Codex), protocol.Request{Action: "titles", Project: "-", Titles: map[string]*protocol.ChatInfo{
+		targetID: {Title: "T2"},
+	}}, 12); err != nil || !archived() {
+		t.Fatalf("nil Archived changed archived state, err=%v archived=%t", err, archived())
+	}
+	if _, err := handle(db, local(protocol.Codex), protocol.Request{Action: "titles", Project: "-", Titles: map[string]*protocol.ChatInfo{
+		targetID: {Title: "T2", Archived: &tFalse},
+	}}, 13); err != nil || archived() {
+		t.Fatalf("expected titles to sync archived=false, err=%v archived=%t", err, archived())
 	}
 }

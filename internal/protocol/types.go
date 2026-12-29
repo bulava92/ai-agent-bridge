@@ -6,6 +6,7 @@ type ChatInfo struct {
 	Title     string
 	UpdatedAt int64
 	Subagent  bool
+	Archived  *bool `json:",omitempty"`
 }
 
 type Request struct {

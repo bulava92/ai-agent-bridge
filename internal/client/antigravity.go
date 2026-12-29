@@ -22,15 +22,27 @@ func agyHome() string {
 	return protocol.Setting("MANDARIN_AGY_HOME", filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity"))
 }
 
-var titleField = regexp.MustCompile(`(?:^|\s)title:\s*("(?:[^"\\]|\\.)*")`)
+var (
+	titleField    = regexp.MustCompile(`(?:^|\s)title:\s*("(?:[^"\\]|\\.)*")`)
+	archivedField = regexp.MustCompile(`(?:^|\s)archived:\s*(true|false)\b`)
+)
+
+func agyMeta(home, id string) (string, bool) {
+	data, _ := os.ReadFile(filepath.Join(home, "annotations", id+".pbtxt"))
+	var title string
+	if m := titleField.FindSubmatch(data); m != nil {
+		title, _ = strconv.Unquote(string(m[1]))
+	}
+	archived := false
+	if m := archivedField.FindSubmatch(data); m != nil {
+		archived = string(m[1]) == "true"
+	}
+	return title, archived
+}
 
 func agyTitle(home, id string) string {
-	data, _ := os.ReadFile(filepath.Join(home, "annotations", id+".pbtxt"))
-	if m := titleField.FindSubmatch(data); m != nil {
-		title, _ := strconv.Unquote(string(m[1]))
-		return title
-	}
-	return ""
+	title, _ := agyMeta(home, id)
+	return title
 }
 
 func agyTitles(home string, ids []string) map[string]*protocol.ChatInfo {
@@ -55,7 +67,8 @@ func agyTitles(home string, ids []string) map[string]*protocol.ChatInfo {
 		}
 		_, err := os.Stat(filepath.Join(root, id+".db"))
 		if err == nil {
-			info := &protocol.ChatInfo{Title: agyTitle(home, id)}
+			title, archived := agyMeta(home, id)
+			info := &protocol.ChatInfo{Title: title, Archived: &archived}
 			if log, err := os.Stat(filepath.Join(home, "brain", id, ".system_generated", "logs", "transcript_full.jsonl")); err == nil {
 				info.UpdatedAt = log.ModTime().Unix()
 			}

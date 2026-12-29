@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -399,9 +400,9 @@ func codexView(q protocol.Request) protocol.View {
 }
 
 type threadSummary struct {
-	ID, Name, ParentThreadID string
-	UpdatedAt                int64
-	Source                   json.RawMessage
+	ID, Name, ParentThreadID, Path string
+	UpdatedAt                      int64
+	Source                         json.RawMessage
 }
 
 func (t threadSummary) info() *protocol.ChatInfo {
@@ -431,7 +432,10 @@ func codexTitles(ids []string) map[string]*protocol.ChatInfo {
 				return titles
 			}
 			for _, t := range out.Data {
-				titles[t.ID] = t.info()
+				info := t.info()
+				arc := archived
+				info.Archived = &arc
+				titles[t.ID] = info
 			}
 		}
 		// Unindexed sessions can still be open. Only count an explicit negative
@@ -445,7 +449,12 @@ func codexTitles(ids []string) map[string]*protocol.ChatInfo {
 			if err == errNotLoaded {
 				titles[id] = nil
 			} else if err == nil && out.Thread.ID == id {
-				titles[id] = out.Thread.info()
+				info := out.Thread.info()
+				if strings.Contains(filepath.ToSlash(out.Thread.Path), "/archived_sessions/") {
+					arc := true
+					info.Archived = &arc
+				}
+				titles[id] = info
 			} else if err != nil && !isRPCError(err) {
 				return titles
 			}
