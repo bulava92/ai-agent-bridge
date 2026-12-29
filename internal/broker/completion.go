@@ -53,6 +53,15 @@ func notifyCreator(tx *sql.Tx, who actor, q protocol.Request, now int64) error {
 	var text string
 	switch q.Text {
 	case "ready":
+		var alreadySent bool
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages
+ WHERE sender=? AND dest=? AND id NOT IN (SELECT message_id FROM room_deliveries))`, q.Target, creator).Scan(&alreadySent); err != nil {
+			return err
+		}
+		if alreadySent {
+			_, err = tx.Exec("DELETE FROM completions WHERE child=?", q.Target)
+			return err
+		}
 		text = "Ответ готов в чате «" + title + "»."
 	case "failed", "interrupted":
 		text = "Ход в чате «" + title + "» завершился без результата (" + q.Text + ")."
@@ -60,7 +69,7 @@ func notifyCreator(tx *sql.Tx, who actor, q protocol.Request, now int64) error {
 		return errors.New("invalid completion state")
 	}
 	q = protocol.Request{Action: "send", Chat: q.Target, Target: creator, Text: text}
-	r, err := route(tx, who, q, now)
+	r, err := queueDirect(tx, who, q, now)
 	if err != nil {
 		return err
 	}

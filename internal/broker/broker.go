@@ -287,49 +287,58 @@ func route(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Res
 		err = tx.QueryRow(`SELECT id,sender,dest,state FROM messages WHERE id=? AND (sender=? OR dest=?)`, q.Target, q.Chat, q.Chat).Scan(&r.Message.ID, &r.Message.From, &r.Message.To, &r.Message.Status)
 		return r, err
 	case "send", "reply":
-		m := protocol.Message{From: q.Chat, To: q.Target, Text: strings.TrimSpace(q.Text), Status: "queued"}
-		if m.Text == "" || utf8.RuneCountInString(m.Text) > 4000 || strings.ContainsAny(m.Text, "\x00\x1b") {
-			return r, errors.New("expected a message of 1–4000 characters")
-		}
-		hops := 1
-		if q.Action == "reply" {
-			m.Reply = q.Target
-			if e := tx.QueryRow("SELECT sender,hops+1 FROM messages WHERE id=? AND dest=? AND id NOT IN (SELECT message_id FROM room_deliveries) AND state IN ('leased','delivered')", q.Target, q.Chat).Scan(&m.To, &hops); e != nil {
-				return r, errors.New("unknown incoming message")
-			}
-		}
-		var dstAgent, dstNode string
-		err = tx.QueryRow("SELECT agent,node FROM directory WHERE id=? AND archived=0", m.To).Scan(&dstAgent, &dstNode)
-		if errors.Is(err, sql.ErrNoRows) || m.To == m.From {
-			return r, errors.New("select another active chat")
-		}
-		if err != nil {
-			return r, err
-		}
-		if dstAgent == who.agent && dstNode == who.node {
-			return r, errors.New("same-platform chat on the same node; use native messaging instead of Mandarin")
-		}
-		if isAckOnly(m.Text) {
-			return r, errors.New("skip ack-only message; send only a result, plan, question, or blocker")
-		}
-		// Suppress repeated sends even when a client retried after losing its response.
-		err = tx.QueryRow(`SELECT id,state FROM messages WHERE id NOT IN (SELECT message_id FROM room_deliveries) AND sender=? AND dest=? AND body=? AND parent=? AND created>? LIMIT 1`, m.From, m.To, m.Text, m.Reply, now-30).Scan(&m.ID, &m.Status)
+		r, err = queueDirect(tx, who, q, now)
 		if err == nil {
-			r.Message = m
-			return r, nil
+			_, err = tx.Exec(`DELETE FROM completions WHERE child=? AND notice IS NULL
+ AND EXISTS(SELECT 1 FROM creations WHERE child=? AND sender=?)`, r.Message.From, r.Message.From, r.Message.To)
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return r, err
-		}
-		if err = directLimit(tx, m.From, m.To, hops, now); err != nil {
-			return r, err
-		}
-		m.ID = "msg-" + rand.Text()[:16]
-		_, err = tx.Exec(`INSERT INTO messages(id,sender,dest,body,parent,hops,created,ready) VALUES(?,?,?,?,?,?,?,?)`, m.ID, m.From, m.To, m.Text, m.Reply, hops, now, now)
-		r.Message = m
 		return r, err
 	}
 	return r, errors.New("unknown command")
+}
+
+func queueDirect(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Response, err error) {
+	m := protocol.Message{From: q.Chat, To: q.Target, Text: strings.TrimSpace(q.Text), Status: "queued"}
+	if m.Text == "" || utf8.RuneCountInString(m.Text) > 4000 || strings.ContainsAny(m.Text, "\x00\x1b") {
+		return r, errors.New("expected a message of 1–4000 characters")
+	}
+	hops := 1
+	if q.Action == "reply" {
+		m.Reply = q.Target
+		if e := tx.QueryRow("SELECT sender,hops+1 FROM messages WHERE id=? AND dest=? AND id NOT IN (SELECT message_id FROM room_deliveries) AND state IN ('leased','delivered')", q.Target, q.Chat).Scan(&m.To, &hops); e != nil {
+			return r, errors.New("unknown incoming message")
+		}
+	}
+	var dstAgent, dstNode string
+	err = tx.QueryRow("SELECT agent,node FROM directory WHERE id=? AND archived=0", m.To).Scan(&dstAgent, &dstNode)
+	if errors.Is(err, sql.ErrNoRows) || m.To == m.From {
+		return r, errors.New("select another active chat")
+	}
+	if err != nil {
+		return r, err
+	}
+	if dstAgent == who.agent && dstNode == who.node {
+		return r, errors.New("same-platform chat on the same node; use native messaging instead of Mandarin")
+	}
+	if isAckOnly(m.Text) {
+		return r, errors.New("skip ack-only message; send only a result, plan, question, or blocker")
+	}
+	// Suppress repeated sends even when a client retried after losing its response.
+	err = tx.QueryRow(`SELECT id,state FROM messages WHERE id NOT IN (SELECT message_id FROM room_deliveries) AND sender=? AND dest=? AND body=? AND parent=? AND created>? LIMIT 1`, m.From, m.To, m.Text, m.Reply, now-30).Scan(&m.ID, &m.Status)
+	if err == nil {
+		r.Message = m
+		return r, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return r, err
+	}
+	if err = directLimit(tx, m.From, m.To, hops, now); err != nil {
+		return r, err
+	}
+	m.ID = "msg-" + rand.Text()[:16]
+	_, err = tx.Exec(`INSERT INTO messages(id,sender,dest,body,parent,hops,created,ready) VALUES(?,?,?,?,?,?,?,?)`, m.ID, m.From, m.To, m.Text, m.Reply, hops, now, now)
+	r.Message = m
+	return r, err
 }
 
 func directLimit(tx *sql.Tx, from, to string, hops int, now int64) error {

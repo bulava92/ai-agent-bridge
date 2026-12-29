@@ -58,8 +58,33 @@ func connect() (*websocket.Conn, error) {
 
 var errNotLoaded = errors.New("thread not loaded")
 
+type rpcError struct {
+	method  string
+	code    int
+	message string
+}
+
+func (e *rpcError) Error() string {
+	if e.message != "" {
+		return fmt.Sprintf("%s failed (%d: %s)", e.method, e.code, e.message)
+	}
+	return fmt.Sprintf("%s failed", e.method)
+}
+
+func isRPCError(err error) bool {
+	if errors.Is(err, errNotLoaded) {
+		return true
+	}
+	var re *rpcError
+	return errors.As(err, &re)
+}
+
 func rpc(ws *websocket.Conn, method string, params, out any) error {
-	ws.SetReadDeadline(time.Now().Add(8 * time.Second))
+	return rpcTimeout(ws, 8*time.Second, method, params, out)
+}
+
+func rpcTimeout(ws *websocket.Conn, timeout time.Duration, method string, params, out any) error {
+	ws.SetReadDeadline(time.Now().Add(timeout))
 	ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if err := ws.WriteJSON(map[string]any{"id": 2, "method": method, "params": params}); err != nil {
 		return err
@@ -84,7 +109,7 @@ func rpc(ws *websocket.Conn, method string, params, out any) error {
 			if method == "thread/read" && msg.Error.Code == -32600 && strings.HasPrefix(msg.Error.Message, "thread not loaded: ") {
 				return errNotLoaded
 			}
-			return fmt.Errorf("%s failed", method)
+			return &rpcError{method: method, code: msg.Error.Code, message: strings.TrimSpace(msg.Error.Message)}
 		}
 		if out == nil {
 			return nil

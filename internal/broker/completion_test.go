@@ -72,3 +72,58 @@ func TestCompletionDelivery(t *testing.T) {
 		}
 	})
 }
+
+func TestCompletionSuppressedAfterDirectMessage(t *testing.T) {
+	const thirdID = "33333333-3333-4333-8333-333333333333"
+	db, err := openDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := int64(1000)
+	run := func(who string, q protocol.Request) protocol.Response {
+		t.Helper()
+		r, err := handle(db, local(who), q, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	run(protocol.Antigravity, protocol.Request{Action: "register", Chat: ownerID, Project: "p"})
+	run(protocol.Antigravity, protocol.Request{Action: "register", Chat: thirdID, Project: "p"})
+	run(protocol.Codex, protocol.Request{Action: "register", Chat: targetID, Project: "-"})
+	if _, err := db.Exec("INSERT INTO creations(sender,child) VALUES(?,?)", ownerID, targetID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO completions(child,title,ready) VALUES(?,?,?)", targetID, "Приёмка", now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sending to an unrelated chat must keep the completion watch for the creator.
+	run(protocol.Codex, protocol.Request{Action: "send", Chat: targetID, Target: thirdID, Text: "Статус для третьего чата"})
+	if got := run(protocol.Codex, protocol.Request{Action: "take", Project: "-"}).Watch; got != targetID {
+		t.Fatalf("unrelated send cancelled watch: %q", got)
+	}
+
+	// Direct verdict to the creator suppresses the duplicate completion push and stops watching.
+	run(protocol.Codex, protocol.Request{Action: "send", Chat: targetID, Target: ownerID, Text: "ПРИНЯТО: все проверки зелёные"})
+	now += 30
+	if got := run(protocol.Codex, protocol.Request{Action: "take", Project: "-"}).Watch; got != "" {
+		t.Fatalf("watch still active after direct send: %q", got)
+	}
+	run(protocol.Codex, protocol.Request{Action: "finished", Target: targetID, Project: "-", Text: "ready"})
+	inbox := run(protocol.Antigravity, protocol.Request{Action: "inbox", Chat: ownerID}).Inbox
+	if len(inbox) != 1 || inbox[0].Kind != "message" || inbox[0].Text != "ПРИНЯТО: все проверки зелёные" {
+		t.Fatalf("expected only the explicit verdict in inbox, got %+v", inbox)
+	}
+
+	// Pre-existing completion row with an already-sent direct message is also suppressed on finished.
+	if _, err := db.Exec("INSERT INTO completions(child,title,ready) VALUES(?,?,?)", targetID, "Приёмка", now); err != nil {
+		t.Fatal(err)
+	}
+	run(protocol.Codex, protocol.Request{Action: "finished", Target: targetID, Project: "-", Text: "ready"})
+	inbox = run(protocol.Antigravity, protocol.Request{Action: "inbox", Chat: ownerID}).Inbox
+	if len(inbox) != 1 {
+		t.Fatalf("unexpected duplicate completion notice: %+v", inbox)
+	}
+}
