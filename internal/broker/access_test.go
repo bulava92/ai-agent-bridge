@@ -8,6 +8,7 @@ import (
 )
 
 func TestHistoryAccess(t *testing.T) {
+	t.Setenv("MANDARIN_CREATE_LIMIT_MINUTE", "1")
 	platformPairs(t, testHistoryAccess)
 }
 
