@@ -548,6 +548,8 @@ def execute_task(task: dict[str, Any], codex_bin: str, codex_home: Path) -> dict
                     ws.rpc(method, {"threadId": target}, timeout=SLOW_RPC_TIMEOUT)
                 except Exception as exc:
                     is_rpc = isinstance(exc, RPCError)
+                    err_detail = sanitize_error(exc.detail) if is_rpc and exc.detail else ""
+                    err_msg = f"{method} failed: {err_detail}" if err_detail else f"{method} failed"
                     list_params = {
                         "includedThreadIds": [target],
                         "archived": want_archived,
@@ -560,7 +562,7 @@ def execute_task(task: dict[str, Any], codex_bin: str, codex_home: Path) -> dict
                         chk = chk_ws.rpc("thread/list", list_params, timeout=LIST_RPC_TIMEOUT)
                         if not (chk.get("data") or []):
                             if not want_archived or "no rollout found" not in str(exc):
-                                return {"error": f"{method} failed"}
+                                return {"error": err_msg}
                             live = chk_ws.rpc(
                                 "thread/list",
                                 {
@@ -573,7 +575,7 @@ def execute_task(task: dict[str, Any], codex_bin: str, codex_home: Path) -> dict
                                 timeout=LIST_RPC_TIMEOUT,
                             )
                             if live.get("data"):
-                                return {"error": f"{method} failed"}
+                                return {"error": err_msg}
                     finally:
                         if chk_ws is not ws:
                             chk_ws.close()
@@ -639,6 +641,18 @@ def deliver_message(codex_bin: str, codex_home: Path, msg: dict[str, Any]) -> tu
         with connect_app_server(codex_bin, codex_home) as ws:
             if steer_message(ws, target, body):
                 return True, "turn/steer accepted"
+            try:
+                ws.rpc("thread/resume", {"threadId": target}, timeout=SLOW_RPC_TIMEOUT)
+            except RPCError as exc:
+                if "already has an active writer" not in (exc.detail or str(exc)):
+                    raise
+            else:
+                ws.rpc(
+                    "turn/start",
+                    {"threadId": target, "input": [{"type": "text", "text": body}]},
+                    timeout=SLOW_RPC_TIMEOUT,
+                )
+                return True, "turn/start accepted"
     except OSError:
         pass
     except Exception as exc:
@@ -741,7 +755,11 @@ def main() -> int:
                 "Key": task.get("Key", ""),
                 "View": view,
             })
-            log_event(log_path, "task_completed", action=task.get("Action"), ok=not view.get("error"))
+            err = view.get("error")
+            if err:
+                log_event(log_path, "task_completed", action=task.get("Action"), ok=False, detail=sanitize_error(str(err)))
+            else:
+                log_event(log_path, "task_completed", action=task.get("Action"), ok=True)
 
     def run_deliver(msg: dict[str, Any]) -> None:
         to_id = str(msg.get("to") or "")
