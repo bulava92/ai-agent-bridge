@@ -42,7 +42,8 @@ func openDB(path string) (*sql.DB, error) {
 		err = migrateNodeSchema(db, protocol.LocalNode())
 	}
 	if err == nil {
-		_, err = db.Exec(`DROP VIEW IF EXISTS directory;
+		_, err = db.Exec(`CREATE INDEX IF NOT EXISTS chats_owner ON chats(agent,node,project);
+ DROP VIEW IF EXISTS directory;
  CREATE VIEW directory AS SELECT c.*,coalesce(v.archived,0) AS archived
  FROM chats c LEFT JOIN visibility v ON v.id=c.id WHERE coalesce(v.misses,0)<2 AND c.id NOT IN (SELECT id FROM subagents);`)
 	}
@@ -183,6 +184,14 @@ func route(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Res
 		return r, rows.Err()
 	case "take":
 		// Retry only after the previous worker's lease expires. Never cross AGY projects.
+		var hasDue bool
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages WHERE state IN ('queued','leased') AND ready<=? AND created>?)`, now, now-86400).Scan(&hasDue); err != nil {
+			return r, err
+		}
+		if !hasDue {
+			r.Watch, err = nextWatch(tx, who, q.Project, now)
+			return r, err
+		}
 		m := &r.Message
 		var senderAgent, senderNode, title string
 		err = tx.QueryRow(`SELECT m.id,sender,m.dest,coalesce(rm.body,m.body),parent,s.agent,s.node,coalesce(l.label,''),coalesce(t.title,''),coalesce(cm.model,'')
@@ -419,6 +428,13 @@ func expire(db *sql.DB, now time.Time) error {
 		return err
 	}
 	if _, err = db.Exec("DELETE FROM room_posts WHERE created<=?", now.Unix()-7*86400); err != nil {
+		return err
+	}
+	if _, err = db.Exec(`DELETE FROM completions WHERE notice IS NULL AND child IN (
+ SELECT c.child FROM creations c
+ LEFT JOIN visibility vs ON vs.id=c.child
+ LEFT JOIN visibility vd ON vd.id=c.sender
+ WHERE coalesce(vs.misses,0)>=2 OR coalesce(vd.misses,0)>=2)`); err != nil {
 		return err
 	}
 	_, err = db.Exec("DELETE FROM rooms WHERE closed=1 AND created<=? AND NOT EXISTS(SELECT 1 FROM room_posts WHERE room_id=rooms.id)", now.Unix()-600)

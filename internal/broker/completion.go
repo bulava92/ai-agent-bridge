@@ -32,13 +32,18 @@ const watchSource = ` FROM completions w JOIN creations c ON c.child=w.child
 
 func nextWatch(tx *sql.Tx, who actor, project string, now int64) (string, error) {
 	var id string
-	err := tx.QueryRow(`UPDATE completions SET ready=? WHERE child IN
- (SELECT w.child`+watchSource+` AND w.ready<=? ORDER BY w.ready LIMIT 1) RETURNING child`,
-		now+12, who.agent, who.node, project, now).Scan(&id)
+	err := tx.QueryRow(`SELECT w.child`+watchSource+` AND w.ready<=? ORDER BY w.ready LIMIT 1`,
+		who.agent, who.node, project, now).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
-	return id, err
+	if err != nil {
+		return "", err
+	}
+	if _, err = tx.Exec(`UPDATE completions SET ready=? WHERE child=?`, now+12, id); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func notifyCreator(tx *sql.Tx, who actor, q protocol.Request, now int64) error {
