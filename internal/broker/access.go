@@ -162,7 +162,7 @@ func (p *pending) refreshIDs(db *sql.DB, who actor, project string) []string {
 	}
 	p.refresh[key] = time.Now()
 	p.Unlock()
-	rows, err := db.Query("SELECT id FROM chats WHERE agent=? AND node=? AND project=? AND id NOT IN (SELECT id FROM subagents)", who.agent, who.node, project)
+	rows, err := db.Query("SELECT c.id FROM chats c LEFT JOIN visibility v ON v.id=c.id WHERE c.agent=? AND c.node=? AND c.project=? AND coalesce(v.misses,0)<2 AND c.id NOT IN (SELECT id FROM subagents)", who.agent, who.node, project)
 	if err != nil {
 		return nil
 	}
