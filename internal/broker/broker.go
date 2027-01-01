@@ -250,6 +250,9 @@ func route(tx *sql.Tx, who actor, q protocol.Request, now int64) (r protocol.Res
 		if n, _ := res.RowsAffected(); n != 1 {
 			return r, errors.New("chat belongs to another agent")
 		}
+		if _, e = tx.Exec(`UPDATE visibility SET misses=0 WHERE id=? AND misses>0`, q.Chat); e != nil {
+			return r, e
+		}
 		return r, nil
 	}
 	var project string

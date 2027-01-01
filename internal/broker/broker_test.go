@@ -257,3 +257,105 @@ func TestDirectConversationLimits(t *testing.T) {
 	// Fresh send resets hops and succeeds.
 	must(protocol.Codex, protocol.Request{Action: "send", Chat: a, Target: b, Text: fmt.Sprintf("fresh %d", now)})
 }
+
+func TestMissingChatReprobeAndRegisterRestoreIsolatedByScope(t *testing.T) {
+	db, err := openDB(filepath.Join(t.TempDir(), "bridge.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	const (
+		chatA = "11111111-1111-4111-8111-111111111111"
+		chatB = "22222222-2222-4222-8222-222222222222"
+		other = "33333333-3333-4333-8333-333333333333"
+	)
+	now := int64(1000)
+	whoA := local(protocol.Antigravity)
+	whoOther := local(protocol.Codex)
+
+	if _, err := handle(db, whoA, protocol.Request{Action: "register", Chat: chatA, Project: "p1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle(db, whoA, protocol.Request{Action: "register", Chat: chatB, Project: "p1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle(db, whoOther, protocol.Request{Action: "register", Chat: other, Project: "p2"}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two confirmed misses hide chatA and chatB, plus other in its own scope.
+	for i := 0; i < 2; i++ {
+		if _, err := handle(db, whoA, protocol.Request{Action: "titles", Project: "p1", Titles: map[string]*protocol.ChatInfo{chatA: nil, chatB: nil}}, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := handle(db, whoOther, protocol.Request{Action: "titles", Project: "p2", Titles: map[string]*protocol.ChatInfo{other: nil}}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	visible := func() map[string]bool {
+		res, err := handle(db, whoA, protocol.Request{Action: "list"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]bool{}
+		for _, c := range res.Chats {
+			m[c.ID] = true
+		}
+		return m
+	}
+	if vis := visible(); vis[chatA] || vis[chatB] || vis[other] {
+		t.Fatalf("expected all 3 hidden after 2 misses, got %+v", vis)
+	}
+
+	// Re-registering chatA by its owner immediately restores visibility without touching chatB or other scope.
+	if _, err := handle(db, whoA, protocol.Request{Action: "register", Chat: chatA, Project: "p1"}, now+1); err != nil {
+		t.Fatal(err)
+	}
+	if vis := visible(); !vis[chatA] || vis[chatB] || vis[other] {
+		t.Fatalf("expected only chatA restored after owner register, got %+v", vis)
+	}
+	// Wrong agent cannot re-register other chat to reset misses.
+	if _, err := handle(db, whoA, protocol.Request{Action: "register", Chat: other, Project: "p2"}, now+1); err == nil {
+		t.Fatal("expected foreign agent register to fail")
+	}
+
+	// Bounded re-probe includes chatB (misses>=2) only in its own scope, not other scope;
+	// subsequent positive title restores chatB without affecting other.
+	p := &pending{
+		refresh: map[string]time.Time{},
+		reprobe: map[string]time.Time{},
+	}
+	ids := p.refreshIDs(db, whoA, "p1")
+	hasA, hasB, hasOther := false, false, false
+	for _, id := range ids {
+		if id == chatA {
+			hasA = true
+		}
+		if id == chatB {
+			hasB = true
+		}
+		if id == other {
+			hasOther = true
+		}
+	}
+	if !hasA || !hasB || hasOther {
+		t.Fatalf("reprobe refreshIDs = %v, want chatA+chatB only (not other)", ids)
+	}
+	// Next minute refresh skips missing chatB until missingReprobeInterval elapses.
+	p.refresh[whoA.agent+"/"+whoA.node+"/p1"] = time.Now().Add(-2 * time.Minute)
+	ids2 := p.refreshIDs(db, whoA, "p1")
+	for _, id := range ids2 {
+		if id == chatB {
+			t.Fatalf("expected chatB skipped between reprobe windows, got %v", ids2)
+		}
+	}
+	// Positive title from re-probe restores chatB; other remains hidden.
+	if _, err := handle(db, whoA, protocol.Request{Action: "titles", Project: "p1", Titles: map[string]*protocol.ChatInfo{chatB: {Title: "Restored B"}}}, now+2); err != nil {
+		t.Fatal(err)
+	}
+	if vis := visible(); !vis[chatA] || !vis[chatB] || vis[other] {
+		t.Fatalf("expected chatA+chatB visible and other still hidden, got %+v", vis)
+	}
+}

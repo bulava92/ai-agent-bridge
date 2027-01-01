@@ -20,12 +20,19 @@ type task struct {
 	taken   bool
 }
 
+const (
+	missingReprobeInterval = 15 * time.Minute
+	missingReprobeBatch    = 25
+)
+
 // Read requests and results live only for the duration of the foreground CLI
 // request. Never replay a creation after a timeout or broker restart.
 type pending struct {
 	sync.Mutex
-	refresh map[string]time.Time
-	tasks   map[string]*task
+	refresh       map[string]time.Time
+	reprobe       map[string]time.Time
+	reprobeCursor map[string]string
+	tasks         map[string]*task
 }
 
 func (p *pending) poll(target actor, project string) *protocol.Request {
@@ -155,12 +162,27 @@ func (p *pending) archive(db *sql.DB, who actor, q protocol.Request, now int64) 
 
 func (p *pending) refreshIDs(db *sql.DB, who actor, project string) []string {
 	key := who.agent + "/" + who.node + "/" + project
+	now := time.Now()
 	p.Lock()
-	if time.Since(p.refresh[key]) < time.Minute {
+	if p.refresh == nil {
+		p.refresh = map[string]time.Time{}
+	}
+	if now.Sub(p.refresh[key]) < time.Minute {
 		p.Unlock()
 		return nil
 	}
-	p.refresh[key] = time.Now()
+	p.refresh[key] = now
+	if p.reprobe == nil {
+		p.reprobe = map[string]time.Time{}
+	}
+	if p.reprobeCursor == nil {
+		p.reprobeCursor = map[string]string{}
+	}
+	doReprobe := now.Sub(p.reprobe[key]) >= missingReprobeInterval
+	cursor := p.reprobeCursor[key]
+	if doReprobe {
+		p.reprobe[key] = now
+	}
 	p.Unlock()
 	rows, err := db.Query("SELECT c.id FROM chats c LEFT JOIN visibility v ON v.id=c.id WHERE c.agent=? AND c.node=? AND c.project=? AND coalesce(v.misses,0)<2 AND c.id NOT IN (SELECT id FROM subagents)", who.agent, who.node, project)
 	if err != nil {
@@ -174,5 +196,29 @@ func (p *pending) refreshIDs(db *sql.DB, who actor, project string) []string {
 			ids = append(ids, id)
 		}
 	}
-	return ids
+	if !doReprobe {
+		return ids
+	}
+	mrows, err := db.Query(`SELECT c.id FROM chats c JOIN visibility v ON v.id=c.id
+ WHERE c.agent=? AND c.node=? AND c.project=? AND v.misses>=2 AND c.id>? AND c.id NOT IN (SELECT id FROM subagents)
+ ORDER BY c.id ASC LIMIT ?`, who.agent, who.node, project, cursor, missingReprobeBatch)
+	if err != nil {
+		return ids
+	}
+	defer mrows.Close()
+	var probed []string
+	for mrows.Next() {
+		var id string
+		if mrows.Scan(&id) == nil {
+			probed = append(probed, id)
+		}
+	}
+	p.Lock()
+	if len(probed) < missingReprobeBatch {
+		p.reprobeCursor[key] = ""
+	} else {
+		p.reprobeCursor[key] = probed[len(probed)-1]
+	}
+	p.Unlock()
+	return append(ids, probed...)
 }
